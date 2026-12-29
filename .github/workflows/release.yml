@@ -1,0 +1,21 @@
+name: Build release
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package
+        run: |
+          version=$(cat VERSION | tr -d '\r\n')
+          test "v$version" = "$GITHUB_REF_NAME"
+          name="ReznyaBot_Desktop_v$version.zip"
+          git archive --format=zip --output="$name" HEAD
+          sha256sum "$name" > "$name.sha256"
+          gh release create "$GITHUB_REF_NAME" "$name" "$name.sha256" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
