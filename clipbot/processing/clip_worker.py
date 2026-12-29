@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import logging
+import json
+import gc
+import hashlib
 import os
 import shutil
 import subprocess
@@ -17,7 +20,12 @@ from ..paths import MODELS_DIR, OUTPUT_DIR, SOURCES_DIR, TEMP_DIR
 from ..runtime_tools import find_ffmpeg_pair, find_runtime_binary
 from ..services.clip_service import ClipService
 from ..services.job_service import JobService
-from .candidate_finder import find_candidates, read_second_rms, title_from_transcript
+from .candidate_finder import ClipCandidate, read_second_rms, title_from_transcript
+from .smart_candidates import proposals, pool_candidates, analyze_pool, select, forced_candidates
+from .visual import scan_visual
+from .local_ai import LocalAI
+from .subtitles import write_ass
+from ..services.learning import train_if_needed, predictor
 from .whisper_audio import transcribe_wav
 from .vertical_layout import build_vertical_filter, DEFAULT_RECT
 
@@ -224,7 +232,7 @@ class ClipProcessingWorker(QThread):
         source_path = max(final_candidates or candidates, key=lambda path: path.stat().st_size)
         return source_path, info
 
-    def _run_ffmpeg(self, command: list[str], stage: str) -> None:
+    def _run_ffmpeg(self, command: list[str], stage: str, cwd=None) -> None:
         process = subprocess.Popen(
             command,
             stdout=subprocess.DEVNULL,
@@ -233,6 +241,7 @@ class ClipProcessingWorker(QThread):
             encoding="utf-8",
             errors="replace",
             creationflags=self._creation_flags(),
+            cwd=cwd,
         )
         try:
             while True:
@@ -288,19 +297,23 @@ class ClipProcessingWorker(QThread):
             logger.info("Whisper input: FFmpeg PCM16 -> NumPy float32 (no PyAV decoding)")
             segments_iter, info = transcribe_wav(model, wav_path, self._check_cancelled)
             segments: list[dict] = []
+            import wave
+            with wave.open(str(wav_path),"rb") as audio:
+                total_duration=audio.getnframes()/audio.getframerate()
+            last_update=0.
             for segment in segments_iter:
                 self._check_cancelled()
                 segments.append({
                     "start": float(segment.start),
                     "end": float(segment.end),
                     "text": str(segment.text).strip(),
+                    "words": [{"start": float(w.start), "end": float(w.end), "word": str(w.word)}
+                              for w in (segment.words or []) if w.start is not None and w.end is not None],
                 })
-                if len(segments) % 35 == 0:
-                    self._set_progress(
-                        database,
-                        min(72, 47 + len(segments) // 35),
-                        f"Распознавание речи · фрагментов: {len(segments)}",
-                    )
+                if monotonic()-last_update>2:
+                    percent=min(100,max(0,int(segment.end/max(1,total_duration)*100)))
+                    self._set_progress(database,47+int(19*percent/100),f"Распознавание речи · {percent}% · {device.upper()}")
+                    last_update=monotonic()
             logger.info(
                 "Whisper completed for %s: language=%s, segments=%s",
                 self.job_id, getattr(info, "language", "unknown"), len(segments),
@@ -339,6 +352,7 @@ class ClipProcessingWorker(QThread):
         self, ffmpeg: str, source: Path, output: Path, start: float,
         duration: float, aspect_ratio: str, quality: str,
         source_width: int = 0, source_height: int = 0,
+        transcript_segments=None, work_dir=None,
     ) -> None:
         if aspect_ratio == "9:16":
             width, height = (720, 1280) if quality == "720p" else (1080, 1920)
@@ -346,24 +360,49 @@ class ClipProcessingWorker(QThread):
                 width, height, str(self.config.get("vertical_layout_mode", "center")),
                 self.config.get("avatar_rect", DEFAULT_RECT), self.config.get("avatar_height", 30),
             )
-            filter_args = ["-filter_complex_threads", "2", "-filter_complex", graph, "-map", "[vout]"]
+            vf = None
         else:
-            vf, _width, _height = self._video_filter(aspect_ratio, quality, source_width, source_height)
+            vf, width, height = self._video_filter(aspect_ratio, quality, source_width, source_height)
+        style = self.config.get("subtitles", "pop")
+        has_ass = False
+        if style != "off" and transcript_segments and work_dir:
+            avatar = int(self.config.get("avatar_height", 37)) if aspect_ratio == "9:16" and self.config.get("vertical_layout_mode") != "center" else 0
+            has_ass = bool(write_ass(work_dir / "captions.ass", transcript_segments, start, start+duration, width, height, style, avatar))
+        if aspect_ratio == "9:16":
+            if has_ass: graph += ";[vout]ass=filename=captions.ass[captioned]"
+            filter_args = ["-filter_complex_threads", "2", "-filter_complex", graph, "-map", "[captioned]" if has_ass else "[vout]"]
+        else:
+            if has_ass: vf += ",ass=filename=captions.ass"
             filter_args = ["-vf", vf, "-map", "0:v:0"]
+        temporary = output.with_name(output.stem + ".partial.mp4")
         command = [
             ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{start:.3f}",
-            "-i", str(source), "-t", f"{duration:.3f}", *filter_args, "-map", "0:a:0?",
+            "-i", str(source.resolve()), "-t", f"{duration:.3f}", *filter_args, "-map", "0:a:0?",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
-            "-movflags", "+faststart", str(output),
+            "-movflags", "+faststart", str(temporary.resolve()),
         ]
         try:
-            self._run_ffmpeg(command, f"создание клипа {output.name}")
-            if not output.is_file() or output.stat().st_size < 10_000:
+            from ..hardware import get_gpu_info
+            use_nvenc=self.config.get("encoding_backend","auto")!="cpu" and get_gpu_info().get("available")=="yes"
+            if use_nvenc:
+                i=command.index("-c:v")
+                accelerated=command[:i]+["-c:v","h264_nvenc","-preset","p4","-rc","vbr","-cq","21","-b:v","0"]+command[i+6:]
+                try:
+                    self._run_ffmpeg(accelerated,f"NVENC: {output.name}",cwd=work_dir)
+                except RuntimeError:
+                    self._check_cancelled()
+                    logger.warning("NVENC failed; using CPU",exc_info=True)
+                    temporary.unlink(missing_ok=True)
+                    self._run_ffmpeg(command,f"создание клипа {output.name}",cwd=work_dir)
+            else:
+                self._run_ffmpeg(command, f"создание клипа {output.name}", cwd=work_dir)
+            if not temporary.is_file() or temporary.stat().st_size < 10_000:
                 raise RuntimeError(f"FFmpeg создал пустой или слишком маленький клип: {output.name}")
+            temporary.replace(output)
         except Exception:
             # Never leave a partial MP4 in the user's output/library folder.
-            output.unlink(missing_ok=True)
+            temporary.unlink(missing_ok=True)
             raise
 
     def run(self) -> None:
@@ -402,7 +441,20 @@ class ClipProcessingWorker(QThread):
             )
             other_temp_bytes = max(0, existing_temp - current_job_bytes)
             ffmpeg = self._get_ffmpeg()
-            source_path, info = self._download(database, job, source_dir, ffmpeg, other_temp_bytes)
+            if job["source"] == "local":
+                source_path = Path(job["source_url"]).resolve(strict=True)
+                if not source_path.is_file(): raise RuntimeError("Локальная запись отсутствует")
+                _, probe = find_ffmpeg_pair()
+                if not probe: raise RuntimeError("Для локального видео необходим FFprobe")
+                result = subprocess.run([probe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(source_path)],
+                                        capture_output=True, timeout=30, check=True, creationflags=self._creation_flags())
+                metadata = json.loads(result.stdout)
+                video = next((stream for stream in metadata["streams"] if stream.get("codec_type")=="video"),None)
+                if not video: raise RuntimeError("В файле нет видеодорожки")
+                info = dict(duration=metadata["format"].get("duration"),width=video.get("width"),height=video.get("height"),
+                            has_audio=any(stream.get("codec_type")=="audio" for stream in metadata["streams"]))
+            else:
+                source_path, info = self._download(database, job, source_dir, ffmpeg, other_temp_bytes)
             duration = float(info.get("duration") or 0)
             if duration <= 0:
                 raise RuntimeError("Не удалось определить длительность исходного видео.")
@@ -415,24 +467,100 @@ class ClipProcessingWorker(QThread):
                     f"{self.config.get('max_temp_gb', 40)} ГБ. Освободи место в настройках/папке temp."
                 )
 
-            self._set_progress(database, 36, "Извлечение аудио · 16 кГц")
-            audio_path = source_dir / "audio_16k.wav"
-            self._extract_audio(ffmpeg, source_path, audio_path)
-
+            # Cache only successful stages, invalidate if source or settings changed.
             model_name = str(job.get("whisper_model") or "base")
-            transcript_segments = self._transcribe(database, audio_path, model_name)
-            self._set_progress(database, 74, "Поиск и ранжирование кандидатов")
-            rms_by_second, audio_duration = read_second_rms(audio_path)
-            actual_duration = min(duration, audio_duration or duration)
-            candidates = find_candidates(
-                rms_by_second=rms_by_second,
-                duration=actual_duration,
-                transcript_segments=transcript_segments,
-                clip_count=int(job["clip_count"]),
-                max_clip_duration=int(job["clip_duration"]),
-            )
+            stat=source_path.stat()
+            fingerprint=[str(source_path.resolve()),stat.st_size,stat.st_mtime_ns,model_name,"words_v1"]
+            cache=source_dir/"transcript.json"
+            transcript_segments=None
+            try:
+                cached=json.loads(cache.read_text(encoding="utf-8"))
+                if cached["fingerprint"]==fingerprint: transcript_segments=cached["segments"]
+            except (OSError,ValueError,KeyError,TypeError): pass
+            audio_path=source_dir/"audio_16k.wav"
+            if transcript_segments is None or not audio_path.exists():
+                self._set_progress(database,36,"Извлечение аудио · 16 кГц")
+                if info.get("has_audio") is False:
+                    self._run_ffmpeg([ffmpeg,"-v","error","-y","-f","lavfi","-i","anullsrc=r=16000:cl=mono","-t",str(duration),"-c:a","pcm_s16le",str(audio_path)],"создание пустой дорожки")
+                    transcript_segments=[]
+                else:
+                    self._extract_audio(ffmpeg,source_path,audio_path)
+                    transcript_segments=self._transcribe(database,audio_path,model_name)
+                cache_tmp=cache.with_suffix(".tmp")
+                cache_tmp.write_text(json.dumps(dict(fingerprint=fingerprint,segments=transcript_segments),ensure_ascii=False),encoding="utf-8")
+                cache_tmp.replace(cache)
+            else:
+                self._set_progress(database,66,"Распознавание восстановлено из кеша")
+            actual_temp_bytes=sum(p.stat().st_size for p in temp_root.rglob("*") if p.is_file())
+            if actual_temp_bytes>temp_limit: raise RuntimeError("После извлечения звука превышен лимит временных файлов")
+            gc.collect()
+            rms_by_second,audio_duration=read_second_rms(audio_path)
+            actual_duration=min(duration,audio_duration or duration)
+            mode=self.config.get("analysis_mode","smart")
+            count=int(job["clip_count"]); window=int(job["clip_duration"])
+            # Persist candidate choices across retries, even if feedback changes.
+            plan=source_dir/"candidates.json"
+            candidates=None
+            plan_key=[fingerprint,count,window,job.get("moment_type"),job.get("hint_times"),job.get("streamer_profile_id")]
+            try:
+                cached=json.loads(plan.read_text(encoding="utf-8"))
+                if cached["key"]==plan_key and cached["candidates"]: candidates=[ClipCandidate(**c) for c in cached["candidates"]]
+            except (OSError,ValueError,KeyError,TypeError): pass
+            if candidates is None:
+                visual=None
+                profile=database.fetch_one("SELECT notes FROM streamer_profiles WHERE id=?",(job.get("streamer_profile_id",""),)) or {}
+                moment_type=job.get("moment_type","all")
+                forced=forced_candidates(json.loads(job.get("hint_times") or "[]"),actual_duration,window,transcript_segments,count)
+                if mode!="fast":
+                    self._set_progress(database,67,"Анализ экрана · движение и смены сцен")
+                    try:
+                        last_visual_update=0.
+                        def report_visual(seconds):
+                            nonlocal last_visual_update
+                            if monotonic()-last_visual_update>5:
+                                last_visual_update=monotonic()
+                                percent=min(100,int(100*seconds/max(1,actual_duration)))
+                                self._set_progress(database,67,f"Анализ экрана · {percent}%")
+                        visual=scan_visual(ffmpeg,source_path,self._check_cancelled,report_visual,interval=1 if mode=="deep" else 2)
+                    except Exception:
+                        self._check_cancelled(); logger.exception("Visual scan failed")
+                        self._set_progress(database,68,"Анализ экрана недоступен · продолжаем по звуку")
+                all_candidates=proposals(rms_by_second,actual_duration,transcript_segments,window,visual)
+                shortlist=pool_candidates(all_candidates,count)
+                analyzed=0
+                if mode!="fast" and shortlist:
+                    try:
+                        with LocalAI(self.config.get("vision_model","qwen2.5vl:3b"),self._check_cancelled,
+                                     lambda msg:self._set_progress(database,69,msg)) as ai:
+                            analyzed=analyze_pool(shortlist,ai,ffmpeg,source_path,transcript_segments,actual_duration,window,
+                                self._check_cancelled,lambda i,n:self._set_progress(database,70+int(9*i/n),f"AI изучает кадры и диалог · {i}/{n}"),
+                                profile.get("notes",""),moment_type)
+                        logger.info("VLM analyzed %s/%s proposals",analyzed,len(shortlist))
+                        if analyzed==0: self._set_progress(database,79,"AI не ответил · резервный анализ")
+                    except Exception:
+                        self._check_cancelled(); logger.exception("Local AI unavailable; see ollama.log")
+                        self._set_progress(database,79,"Локальная AI недоступна · резервный отбор (логи)")
+                # Prioritize actual semantic results; only supplement when necessary.
+                state=train_if_needed(database) if self.config.get("personal_ranking",True) else {}
+                rank=predictor(state)
+                # Explicit hints get measured features, but are not automatically labeled.
+                for c in forced:
+                    if all_candidates:
+                        near=min(all_candidates,key=lambda item:abs(item.start_sec-c.start_sec))
+                        c.features={k:v for k,v in near.features.items() if k not in {"semantic_score","semantic_visual","semantic_available","category","reason","ai_title","cover_time","cover_prompt"}}
+                        c.features["manual"]=1
+                for c in all_candidates:
+                    c.features["analysis_mode"]=mode
+                if analyzed:
+                    eligible=[c for c in shortlist if c.features.get("semantic_available") and c.features.get("category")!="boring" and c.features.get("semantic_score",0)>=.35]
+                else:
+                    eligible=all_candidates
+                candidates=forced+select(eligible,count-len(forced),rank,moment_type,exclude=forced)
+                plan_tmp=plan.with_suffix(".tmp")
+                plan_tmp.write_text(json.dumps(dict(key=plan_key,candidates=[c.to_dict() for c in candidates]),ensure_ascii=False),encoding="utf-8")
+                plan_tmp.replace(plan)
             if not candidates:
-                raise RuntimeError("Не удалось найти подходящие фрагменты. Попробуй другую запись или увеличить длительность клипа.")
+                raise RuntimeError("Не найдено достаточно интересных моментов. Попробуй другой режим, запись или добавь таймкоды вручную.")
 
             clip_service = ClipService(database)
             created_count = 0
@@ -442,18 +570,32 @@ class ClipProcessingWorker(QThread):
                 timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
                 # Deterministic IDs make a recovered/retried job update, not duplicate, its clips.
                 clip_id = f"{self.job_id}_{index:02d}"
-                title = title_from_transcript(candidate.transcript, index, candidate.start_sec)
+                title = candidate.features.get("ai_title") or title_from_transcript(candidate.transcript, index, candidate.start_sec)
                 safe_name = f"{self.job_id[:8]}_clip_{index:02d}.mp4"
                 output_path = output_root / safe_name
                 self._set_progress(
                     database,
-                    75 + int((index - 1) / max(1, len(candidates)) * 23),
+                    80 + int((index - 1) / max(1, len(candidates)) * 18),
                     f"Монтаж клипа {index}/{len(candidates)}",
                 )
+                existing=clip_service.get_clip(clip_id)
+                if existing and Path(existing["file_path"]).is_file() and abs(existing["start_sec"]-candidate.start_sec)<.01 and abs(existing["end_sec"]-candidate.end_sec)<.01:
+                    created_count+=1
+                    continue
+                # Protect prior ratings when a retry changes boundaries.
+                if existing:
+                    suffix=hashlib.sha256(f"{candidate.start_sec}:{candidate.end_sec}".encode()).hexdigest()[:10]
+                    clip_id=f"{clip_id}_{suffix}"
+                    output_path=output_root/f"{self.job_id[:8]}_clip_{index:02d}_{suffix}.mp4"
+                    alternative=clip_service.get_clip(clip_id)
+                    if alternative and Path(alternative["file_path"]).is_file():
+                        created_count+=1
+                        continue
                 self._render_clip(
                     ffmpeg, source_path, output_path, candidate.start_sec, clip_duration,
                     str(job["aspect_ratio"]), str(job["quality"]),
                     int(info.get("width") or 0), int(info.get("height") or 0),
+                    transcript_segments, source_dir,
                 )
                 clip_record = {
                     "id": clip_id,
@@ -473,7 +615,7 @@ class ClipProcessingWorker(QThread):
                 created_count += 1
 
             kept_source_path: str | None = None
-            if bool(job.get("keep_source")):
+            if bool(job.get("keep_source")) and job["source"] != "local":
                 SOURCES_DIR.mkdir(parents=True, exist_ok=True)
                 source_target_dir = SOURCES_DIR / self.job_id
                 source_target_dir.mkdir(parents=True, exist_ok=True)

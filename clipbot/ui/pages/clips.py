@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import shutil
+import json
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtWidgets import (
-    QFileDialog,
+    QFileDialog, QInputDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -171,10 +172,12 @@ class ClipsPage(QWidget):
         self.clip_title = QLabel("Пока нет клипов")
         self.clip_title.setObjectName("FeedClipTitle")
         self.clip_title.setWordWrap(True)
+        self.clip_title.setTextFormat(Qt.TextFormat.PlainText)
         self.clip_meta = muted_label("Информация о ролике появится после обработки записи.")
         self.clip_meta.setObjectName("FeedClipMeta")
         self.clip_score = muted_label("Оценка алгоритма: —")
         self.clip_score.setObjectName("FeedClipScore")
+        self.clip_score.setTextFormat(Qt.TextFormat.PlainText)
         self.rating_label = muted_label("Оценка ещё не поставлена")
         self.rating_label.setObjectName("FeedRatingStatus")
         self.info_tip = muted_label("Листай вниз, чтобы перейти к следующему моменту. Двойной щелчок по видео — лайк.")
@@ -293,6 +296,9 @@ class ClipsPage(QWidget):
 
         self.like_button.clicked.connect(lambda: self._rate(1))
         self.dislike_button.clicked.connect(lambda: self._rate(-1))
+        self.dislike_button.setToolTip("Дизлайк · правый клик, чтобы указать причину")
+        self.dislike_button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.dislike_button.customContextMenuRequested.connect(lambda _: self._dislike_reason())
         self.download_button.clicked.connect(self._download_clip)
         self._set_feed_enabled(False)
         self.refresh()
@@ -435,6 +441,13 @@ class ClipsPage(QWidget):
         self.clip_score.setText(
             f"Оценка алгоритма · {float(clip.get('score') or 0):.0f}/100"
         )
+        try: features=json.loads(clip.get("features_json") or "{}")
+        except (ValueError,TypeError): features={}
+        if features.get("reason"):
+            self.clip_score.setText(self.clip_score.text()+" · AI")
+            self.clip_score.setToolTip(features["reason"])
+        else:
+            self.clip_score.setToolTip("Оценка по аудио, речи и доступным визуальным признакам")
         self.counter_label.setText(f"{self.current_index + 1:02d} / {len(self.clips):02d}")
         self._update_rating_label(clip_id)
 
@@ -491,14 +504,20 @@ class ClipsPage(QWidget):
         if message:
             self.rating_label.setText(f"Не удалось воспроизвести файл: {message}")
 
-    def _rate(self, rating: int) -> None:
+    def _dislike_reason(self):
+        if not self.current_clip_id(): return
+        reason,ok=QInputDialog.getItem(self,"Причина дизлайка","Что не так?",
+            ["Скучный момент","Нет предыстории","Обрезана развязка","Неудачный игровой момент","Плохой монтаж / субтитры","Другое"],0,True)
+        if ok: self._rate(-1,reason)
+
+    def _rate(self, rating: int, reason: str = "") -> None:
         clip_id = self.current_clip_id()
         if not clip_id:
             return
         try:
             # Keep the feed interaction immediate. A dislike reason can be added
             # later from the Learning page without interrupting clip browsing.
-            self.clip_service.save_feedback(clip_id, rating, "")
+            self.clip_service.save_feedback(clip_id, rating, reason)
         except Exception as exc:
             QMessageBox.warning(self, "Не удалось сохранить оценку", str(exc))
             return

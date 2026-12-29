@@ -33,7 +33,7 @@ class DiagnosticsPage(QWidget):
             ("gpu_memory", "VRAM"), ("disk_free", "Свободно на диске"),
             ("db", "SQLite"),
             ("ffmpeg", "FFmpeg"), ("ffprobe", "FFprobe"),
-            ("deno", "Deno"),
+            ("deno", "Deno"), ("vision","Локальный AI"),
         ]
         for index, (key, title) in enumerate(entries):
             row, col = divmod(index, 2)
@@ -69,6 +69,8 @@ class DiagnosticsPage(QWidget):
         self.values["app"].setText(f"Версия {__version__}")
         for key in ("os", "python", "cpu", "ram", "gpu_name", "gpu_memory", "disk_free"):
             self.values[key].setText(snapshot.get(key, "—"))
+        from ...processing.local_ai import locate_ollama
+        self.values["vision"].setText(("Ollama найден" if locate_ollama() else "Установка при первом умном задании")+" · "+str(self.config.get("vision_model","qwen2.5vl:3b")))
         runtime = get_runtime_status()
         self.values["ffmpeg"].setText(runtime["ffmpeg_status"])
         self.values["ffmpeg"].setToolTip(runtime["ffmpeg_path"] or "FFmpeg не найден")

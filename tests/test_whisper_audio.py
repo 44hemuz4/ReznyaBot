@@ -43,7 +43,7 @@ class WhisperAudioTests(unittest.TestCase):
         args, kwargs = model.transcribe.call_args
         self.assertIsInstance(args[0], np.ndarray)
         np.testing.assert_array_equal(args[0], [0, .5, -1])
-        self.assertEqual(kwargs, dict(language=None, beam_size=3, vad_filter=True, word_timestamps=False))
+        self.assertEqual(kwargs, dict(language=None, beam_size=3, vad_filter=True, word_timestamps=True))
 
     def test_rejects_wrong_format(self):
         self.write_wav([0, 1], rate=8000)

@@ -24,7 +24,7 @@ class VerticalLayoutTests(unittest.TestCase):
     def test_worker_connects_complex_filter_and_original_audio(self):
         source = (Path(__file__).parents[1] / "clipbot/processing/clip_worker.py").read_text(encoding="utf-8")
         self.assertIn('if aspect_ratio == "9:16":', source)
-        self.assertIn('"-filter_complex", graph, "-map", "[vout]"', source)
+        self.assertIn('"-filter_complex", graph, "-map", "[captioned]" if has_ass else "[vout]"', source)
         self.assertIn('"-map", "0:a:0?"', source)
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg unavailable")

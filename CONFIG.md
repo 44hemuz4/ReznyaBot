@@ -62,3 +62,7 @@ vertical_layout_mode: center (по умолчанию), overlay или panel; av
 
 ## v0.2.16 — автоподбор
 При первом запуске определяется CPU/RAM/NVIDIA VRAM/драйвер/диск. Whisper CPU int8: base/small/medium/large-v3-turbo; SDXL только при рекомендованной конфигурации NVIDIA (от 6 ГиБ, RAM от 16 ГиБ, драйвер от 580 — консервативный порог). Модели скачиваются по запросу, не при установке. Повторный подбор в настройках; после него перезапуск. AMD/Intel GPU и SD 1.5 пока не интегрированы. Проверка реальной производительности Windows не выполнена.
+
+
+## v0.3.0
+v0.3.0: analysis_mode=fast/smart/deep (звук и речь / 1 кадр в 2 сек + Qwen / 1 кадр в сек + Qwen), vision_model=qwen2.5vl:3b или qwen2.5vl:7b, subtitles=pop/turquoise/minimal/off, personal_ranking=true, encoding_backend=auto/cpu. На RTX 5060 8 ГБ рекомендован 3B. Первичная загрузка 3B ~3.2 GB; для 7B проверяется не менее 9 ГиБ свободного места для установки, помимо запаса для VOD. Не запускай очередь и генератор превью одновременно; модели выгружаются последовательно. Диагностика: logs/ollama.log, logs/clipbot.log.

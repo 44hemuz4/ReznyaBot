@@ -8,9 +8,12 @@ from PySide6.QtCore import QThread, Signal, Slot, Qt, QUrl
 from PySide6.QtGui import QPixmap, QDesktopServices
 from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QComboBox,QLineEdit,QTextEdit,QFileDialog,QMessageBox,QScrollArea,QProgressBar,QSlider,QInputDialog)
 from ...paths import DATA_DIR
+from ...processing.visual import best_reference, frame_jpeg
+from ...processing.local_ai import LocalAI
+from ...runtime_tools import find_ffmpeg_pair
 from ...services.publishing import youtube_credentials, upload_youtube
 from ...services.preview_runtime import generate_preview, installation_needed, PreviewCancelled
-from ...services.preview_prompt import split_scene_and_caption, translate_local, compose_prompt, needs_translation, translator_ready
+from ...services.preview_prompt import split_scene_and_caption, translate_local, compose_prompt, needs_translation, translator_ready, make_cover_brief, validated_cover_prompt
 from ..preview_caption import compose_cover
 from ...services.browser_export import existing_file, open_upload_page, tiktok_caption, UPLOAD_URLS
 
@@ -39,7 +42,34 @@ class PreviewTask(QThread):
 
     def run(self):
         try:
-            english=translate_local(self.scene,self.progress.emit,self.cancel_event.is_set)
+            def check():
+                if self.cancel_event.is_set(): raise PreviewCancelled("Генерация остановлена")
+            if self.options.get("smart_reference"):
+                self.progress.emit("Подбор читаемого кадра…",-1)
+                ffmpeg,_=find_ffmpeg_pair()
+                if not ffmpeg:
+                    import imageio_ffmpeg
+                    ffmpeg=imageio_ffmpeg.get_ffmpeg_exe()
+                self.options["timestamp"]=best_reference(ffmpeg,self.options["reference"],self.options["duration"],check)
+            scene=self.scene
+            if self.options.get("refine_prompt"):
+                try:
+                    self.progress.emit("Qwen уточняет идею обложки по кадру и репликам…",-1)
+                    images=[]
+                    if self.options.get("reference"):
+                        ffmpeg,_=find_ffmpeg_pair()
+                        if not ffmpeg:
+                            import imageio_ffmpeg
+                            ffmpeg=imageio_ffmpeg.get_ffmpeg_exe()
+                        images=[frame_jpeg(ffmpeg,self.options["reference"],self.options.get("timestamp") or 0,check)]
+                    with LocalAI(self.options["vision_model"],check,lambda s:self.progress.emit(s,-1)) as ai:
+                        scene=validated_cover_prompt(ai.ask(make_cover_brief(scene,self.options.get("transcript",""),
+                            self.options["caption"],bool(images)),images,max_tokens=350))
+                except Exception:
+                    check()
+                    logging.getLogger(__name__).exception("Cover prompt refinement failed")
+                    self.progress.emit("AI-подготовка недоступна · локальный перевод",-1)
+            english=translate_local(scene,self.progress.emit,self.cancel_event.is_set)
             self.translated.emit(english)
             prompt=compose_prompt(english,self.options["style"],self.options["caption"])
             final=generate_preview(prompt,self.ratio,self.output,self.progress.emit,self.cancel_event.is_set,
@@ -77,6 +107,7 @@ class PublishingPage(QWidget):
         self.prompt=QTextEdit(); self.prompt.setPlaceholderText('Опиши будущую обложку по-русски или по-английски'); self.prompt.setMaximumHeight(100); layout.addWidget(self.prompt)
         self.english_prompt=QTextEdit(); self.english_prompt.setPlaceholderText('Английский вариант заполняется автоматически; при желании измени вручную'); self.english_prompt.setMaximumHeight(84); layout.addWidget(self.english_prompt)
         self.prompt.textChanged.connect(self.prompt_changed)
+        button('✨ Идея превью из клипа',self.suggest_cover)
         note('Формат, стиль и качество. Высокое качество требует больше времени и памяти.')
         options=QHBoxLayout(); layout.addLayout(options)
         self.ratio=QComboBox()
@@ -91,13 +122,13 @@ class PublishingPage(QWidget):
         if config:
             self.quality.setCurrentIndex(max(0,self.quality.findData(config.get('preview_quality'))))
             note('Профиль ПК: '+str(config.get('hardware_summary',''))+' · модели скачиваются по запросу.')
-        note('Источник изображения: случайный кадр обновляется при каждой генерации. Ручной режим позволяет выбрать свой кадр или картинку.')
-        self.ref_mode=QComboBox(); self.ref_mode.addItem('Случайный кадр клипа', 'random'); self.ref_mode.addItem('Ручной референс', 'manual'); self.ref_mode.addItem('Без референса', 'none'); layout.addWidget(self.ref_mode)
+        note('Умный кадр выбирается по AI-оценке события или чёткости/яркости. Можно выбрать случайный или ручной референс.')
+        self.ref_mode=QComboBox(); self.ref_mode.addItem('Умный кадр клипа', 'smart'); self.ref_mode.addItem('Случайный кадр клипа', 'random'); self.ref_mode.addItem('Ручной референс', 'manual'); self.ref_mode.addItem('Без референса', 'none'); layout.addWidget(self.ref_mode)
         self.ref_mode.currentIndexChanged.connect(self.reference_mode_changed)
         refs=QHBoxLayout(); layout.addLayout(refs)
         for label, fn in (('Картинка-референс',self.pick_reference),('Кадр из клипа',self.pick_frame),('Убрать',self.clear_reference)):
             b=QPushButton(label); b.clicked.connect(fn); refs.addWidget(b)
-        self.ref_label=QLabel('Новый случайный кадр при каждой генерации'); self.ref_label.setWordWrap(True); layout.addWidget(self.ref_label)
+        self.ref_label=QLabel('Умный подбор детального кадра'); self.ref_label.setWordWrap(True); layout.addWidget(self.ref_label)
         self.denoise_label=QLabel('Сила перерисовки: 55% (меньше — ближе к референсу)'); layout.addWidget(self.denoise_label)
         self.denoise=QSlider(Qt.Orientation.Horizontal); self.denoise.setRange(15,90); self.denoise.setValue(55); self.denoise.setEnabled(True); self.denoise.valueChanged.connect(lambda value:self.denoise_label.setText(f'Сила перерисовки: {value}% (меньше — ближе к референсу)')); layout.addWidget(self.denoise)
         self.preview=QLabel('Нет обложки'); self.preview.setMinimumHeight(200); self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter); layout.addWidget(self.preview)
@@ -231,6 +262,22 @@ class PublishingPage(QWidget):
         p,_=QFileDialog.getOpenFileName(self,'Обложка','','Images (*.png *.jpg *.jpeg *.webp)')
         if p: self.base_image_path=p; self.show_image(p)
 
+    def suggest_cover(self):
+        c=self.clip()
+        if not c:
+            self.preview_status.setText("Сначала выбери клип.")
+            return
+        try: f=json.loads(c.get("features_json") or "{}")
+        except (ValueError,TypeError): f={}
+        prompt=f.get("cover_prompt")
+        if prompt:
+            self.prompt.setPlainText(prompt)
+        else:
+            self.prompt.setPlainText("Игровая сцена из выбранного кадра, выразительная реакция героя и яркий контраст. "+str(c.get("title",""))[:84])
+        self.caption.setText(str(c.get("title",""))[:48])
+        self.ref_mode.setCurrentIndex(self.ref_mode.findData("smart"))
+        self.preview_status.setText("Идея и надпись готовы. При желании уточни промпт.")
+
     def prompt_changed(self):
         self.english_prompt.clear()
         if self.auto_caption and self.caption.text()==self.auto_caption:
@@ -239,15 +286,16 @@ class PublishingPage(QWidget):
 
     def reference_mode_changed(self):
         mode=self.ref_mode.currentData()
-        self.denoise.setEnabled(mode=='random' or (mode=='manual' and bool(self.reference)))
-        if mode=='random': self.ref_label.setText('Новый случайный кадр при каждой генерации')
+        self.denoise.setEnabled(mode in ('smart','random') or (mode=='manual' and bool(self.reference)))
+        if mode=='smart': self.ref_label.setText('Лучший доступный кадр по AI/детализации')
+        elif mode=='random': self.ref_label.setText('Новый случайный кадр при каждой генерации')
         elif mode=='none': self.ref_label.setText('Генерация только по тексту')
         else: self.ref_label.setText('Выбери картинку или кадр вручную')
 
     def pick_reference(self):
         path,_=QFileDialog.getOpenFileName(self,'Картинка аватара или композиции','','Images (*.png *.jpg *.jpeg *.webp)')
         if path:
-            self.ref_mode.setCurrentIndex(1)
+            self.ref_mode.setCurrentIndex(self.ref_mode.findData("manual"))
             self.reference=path; self.reference_time=None
             self.ref_label.setText('Картинка: '+Path(path).name); self.denoise.setEnabled(True)
 
@@ -258,7 +306,7 @@ class PublishingPage(QWidget):
         if duration<=0: self.preview_status.setText('Неизвестна длительность клипа.'); return
         value,ok=QInputDialog.getDouble(self,'Кадр из клипа','Время кадра от начала клипа, сек.',duration/2,0,max(0,duration-.1),1)
         if ok:
-            self.ref_mode.setCurrentIndex(1)
+            self.ref_mode.setCurrentIndex(self.ref_mode.findData("manual"))
             self.reference=str(path); self.reference_time=value
             self.ref_label.setText(f'Кадр клипа: {value:.1f} сек.'); self.denoise.setEnabled(True)
 
@@ -348,6 +396,9 @@ class PublishingPage(QWidget):
         downloads=[]
         if not custom_root and installation_needed(model=model): downloads.append('ComfyUI/выбранная модель (до ~9 ГБ)')
         if needs_translation(scene) and not translator_ready(): downloads.append('локальный переводчик (~85 МБ)')
+        refine=not override and bool(self.config and self.config.get("analysis_mode","smart")!="fast")
+        if refine and not (Path(DATA_DIR).parent/"models"/"ollama"/"manifests").exists():
+            downloads.append("Ollama + Qwen для понимания промпта (несколько ГБ)")
         if downloads:
             answer=QMessageBox.question(self,'Загрузка компонентов','Скачать: '+', '.join(downloads)+'? Уже установленные компоненты не скачиваются повторно.')
             if answer!=QMessageBox.StandardButton.Yes: return
@@ -359,16 +410,24 @@ class PublishingPage(QWidget):
         reference, timestamp = self.reference, self.reference_time
         mode=self.ref_mode.currentData()
         if mode=='none': reference, timestamp=None,None
-        elif mode=='random':
+        elif mode in ('smart','random'):
             try:
                 reference=str(self.video_path()); duration=float(self.clip().get('duration') or 0)
                 if duration<=0: raise ValueError('Неизвестна длительность клипа.')
                 timestamp=random.uniform(duration*.1,duration*.9)
-                self.ref_label.setText(f'Случайный кадр: {timestamp:.1f} сек.')
+                if mode=='smart':
+                    try: features=json.loads(self.clip().get("features_json") or "{}")
+                    except (ValueError,TypeError): features={}
+                    timestamp=features.get("cover_time")
+                    self.ref_label.setText("Подбор кадра при генерации" if timestamp is None else f"AI выбрала кадр: {timestamp:.1f} сек.")
+                else: self.ref_label.setText(f'Случайный кадр: {timestamp:.1f} сек.')
             except (ValueError,OSError) as exc:
                 self.preview_status.setText(str(exc)+' Выбери клип или режим без референса.'); return
         options={"backend":backend,"custom_root":custom_root,"style":self.style.currentData(),"quality":self.quality.currentData(),"model":model,
                  "reference":reference,"timestamp":timestamp,"denoise":self.denoise.value()/100,
+                 "smart_reference":mode=="smart" and timestamp is None,"duration":float(self.clip().get("duration") or 0),
+                 "refine_prompt":refine,"vision_model":self.config.get("vision_model","qwen2.5vl:3b") if self.config else "qwen2.5vl:3b",
+                 "transcript":str(self.clip().get("transcript") or ""),
                  "caption":caption,"position":self.caption_position.currentData(),"logos":tuple(self.logos)}
         self.preview_task=PreviewTask(scene,self.ratio.currentData(),p,options,self)
         self.preview_task.progress.connect(self.preview_update)

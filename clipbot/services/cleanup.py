@@ -13,7 +13,7 @@ from ..paths import OUTPUT_DIR, SOURCES_DIR, TEMP_DIR
 
 logger = logging.getLogger(__name__)
 JOB_ID = re.compile(r"[0-9a-f]{32}", re.I)
-GENERATED_CLIP = re.compile(r"[0-9a-f]{8}_clip_\d{2,}\.mp4", re.I)
+GENERATED_CLIP = re.compile(r"[0-9a-f]{8}_clip_\d{2,}(?:_[0-9a-f]{10})?(?:\.partial)?\.mp4", re.I)
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
 
 

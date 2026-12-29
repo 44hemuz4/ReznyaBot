@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFormLayout, QLabel, QLineEdit, QMessageBox,
+    QFileDialog, QHBoxLayout, QCheckBox, QComboBox, QFormLayout, QLabel, QLineEdit, QMessageBox,
     QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
@@ -29,7 +29,15 @@ class NewTaskPage(QWidget):
         self.url_input = QLineEdit()
         self.url_input.setPlaceholderText("https://www.youtube.com/watch?v=… или https://www.twitch.tv/videos/…")
         self.url_input.setClearButtonEnabled(True)
-        form.addRow("Ссылка на запись", self.url_input)
+        source_row=QHBoxLayout()
+        source_row.addWidget(self.url_input,1)
+        browse=QPushButton("Файл…")
+        def pick():
+            file,_=QFileDialog.getOpenFileName(self,"Запись стрима","","Видео (*.mp4 *.mkv *.mov *.webm *.avi *.ts);;Все файлы (*)")
+            if file: self.url_input.setText(file)
+        browse.clicked.connect(pick)
+        source_row.addWidget(browse)
+        form.addRow("Ссылка или файл",source_row)
 
         self.clip_count = QSpinBox()
         self.clip_count.setRange(1, 30)
@@ -65,16 +73,25 @@ class NewTaskPage(QWidget):
         if config:
             self.whisper_model.setCurrentIndex(max(0,self.whisper_model.findData(config.get("whisper_model_default"))))
         form.addRow("Распознавание речи", self.whisper_model)
+        self.moment_type=QComboBox()
+        for label,key in [("Все интересные","all"),("Смешные","funny"),("Эпичные игровые","epic"),("Эмоциональные","emotional"),("Необычные","other")]:
+            self.moment_type.addItem(label,key)
+        form.addRow("Приоритет моментов",self.moment_type)
+        self.profile=QComboBox()
+        form.addRow("Профиль стримера",self.profile)
+        self.hints=QLineEdit()
+        self.hints.setPlaceholderText("Например 12:31, 1:05:10")
+        self.hints.setToolTip("Известные интересные таймкоды; бот обязательно попробует их вырезать в рамках количества клипов")
+        form.addRow("Моменты вручную (необязательно)",self.hints)
+        self.refresh()
         form_layout.addLayout(form)
 
         self.keep_source = QCheckBox("Сохранить полный исходник после обработки")
         self.keep_source.setChecked(False)
         form_layout.addWidget(self.keep_source)
         hint = muted_label(
-            "Сборщик v0.2: yt-dlp получает доступный завершённый VOD, Faster-Whisper распознаёт речь на CPU, "
-            "базовый алгоритм ранжирует речевые и аудиособытия, FFmpeg создаёт клипы. "
-            "Для 9:16 композиция и аватар настраиваются в «Настройки → Вертикальный монтаж». Чат, Qwen, динамические субтитры пока не подключены. "
-            "Исходник по умолчанию удаляется после успешной обработки, чтобы беречь SSD."
+            "Умный отбор учитывает речь, звук и события на экране. В настройках можно выбрать скорость анализа и стиль субтитров. "
+            "Первый запуск скачивает локальные модели. Исходные файлы с ПК не перемещаются и не удаляются."
         )
         hint.setObjectName("PanelHint")
         form_layout.addWidget(hint)
@@ -85,6 +102,14 @@ class NewTaskPage(QWidget):
         form_layout.addWidget(create_button)
         root.addWidget(form_panel, 0)
         root.addStretch(1)
+
+    def refresh(self):
+        current=self.profile.currentData()
+        self.profile.clear()
+        self.profile.addItem("Без профиля","")
+        for p in self.job_service.database.fetch_all("SELECT id,name FROM streamer_profiles ORDER BY name"):
+            self.profile.addItem(p["name"],p["id"])
+        self.profile.setCurrentIndex(max(0,self.profile.findData(current)))
 
     def _create_job(self) -> None:
         url = self.url_input.text().strip()
@@ -97,11 +122,15 @@ class NewTaskPage(QWidget):
                 quality=str(self.quality.currentData()),
                 whisper_model=str(self.whisper_model.currentData()),
                 keep_source=self.keep_source.isChecked(),
+                moment_type=self.moment_type.currentData(),
+                streamer_profile_id=self.profile.currentData(),
+                hint_times=self.hints.text(),
             )
         except ValueError as exc:
             QMessageBox.warning(self, "Проверь ссылку", str(exc))
             return
         self.url_input.clear()
+        self.hints.clear()
         QMessageBox.information(
             self,
             "Задача добавлена",

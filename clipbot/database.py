@@ -8,7 +8,7 @@ from typing import Any
 from .paths import DATABASE_FILE
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 class Database:
@@ -44,6 +44,11 @@ class Database:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS ranker_state (
+                    id INTEGER PRIMARY KEY CHECK(id=1),
+                    signature TEXT NOT NULL,
+                    state_json TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS jobs (
                     id TEXT PRIMARY KEY,
                     source_url TEXT NOT NULL,
@@ -87,6 +92,9 @@ class Database:
                 "source_path": "TEXT",
                 "whisper_model": "TEXT NOT NULL DEFAULT 'base'",
                 "keep_source": "INTEGER NOT NULL DEFAULT 0",
+                "moment_type": "TEXT NOT NULL DEFAULT 'all'",
+                "streamer_profile_id": "TEXT NOT NULL DEFAULT ''",
+                "hint_times": "TEXT NOT NULL DEFAULT '[]'",
             }
             for name, definition in job_migrations.items():
                 if name not in job_columns:
@@ -98,6 +106,11 @@ class Database:
             if "features_json" not in feedback_columns:
                 connection.execute("ALTER TABLE feedback ADD COLUMN features_json TEXT NOT NULL DEFAULT '{}' ")
 
+            if "source_group" not in feedback_columns:
+                connection.execute("ALTER TABLE feedback ADD COLUMN source_group TEXT NOT NULL DEFAULT ''")
+                connection.execute("""UPDATE feedback SET source_group=COALESCE(
+                    (SELECT source_url FROM jobs WHERE jobs.id=feedback.job_id),job_id,'')
+                    WHERE source_group=''""")
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS clips (

@@ -17,6 +17,8 @@ def choose_profile(ram, cores, disk, vram=0, driver=0):
     return dict(whisper_model_default=speech, preview_supported=preview,
                 preview_quality='high' if vram >= 12 and ram >= 24 else 'standard',
                 preview_model='base', preview_disk_ready=disk >= 24,
+                analysis_mode='smart' if ram>=16 and disk>=8 and (vram>=4 or ram>=24) else 'fast',
+                vision_model='qwen2.5vl:7b' if vram>=12 and ram>=24 else 'qwen2.5vl:3b',
                 whisper_threads=max(1,min(10,cores-2)))
 
 def detect_profile():
@@ -36,4 +38,5 @@ def detect_profile():
 def apply_profile(config, profile):
     config.data.update(profile)
     config.data['hardware_profile_version'] = 1
+    config.data['analysis_profile_version'] = 1
     config.save()

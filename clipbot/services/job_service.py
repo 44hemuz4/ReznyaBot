@@ -20,26 +20,37 @@ class JobService:
         quality: str,
         whisper_model: str = "base",
         keep_source: bool = False,
+        moment_type: str = "all",
+        streamer_profile_id: str = "",
+        hint_times: str = "",
     ) -> str:
-        source = identify_source(source_url)
+        from pathlib import Path
+        candidate=Path(source_url)
+        try: local=candidate.is_absolute() and candidate.is_file()
+        except OSError: local=False
+        source = "local" if local else identify_source(source_url)
         if source is None:
-            raise ValueError("Поддерживаются ссылки на YouTube и Twitch.")
+            raise ValueError("Поддерживаются ссылки на YouTube / Twitch и локальные видеофайлы.")
         if not 1 <= int(clip_count) <= 30:
             raise ValueError("Количество клипов должно быть от 1 до 30.")
         if int(clip_duration) < 10:
             raise ValueError("Длительность клипа должна быть не менее 10 секунд.")
         if whisper_model not in {"base", "small", "medium", "large-v3-turbo", "large-v3"}:
             raise ValueError("Неизвестная модель распознавания речи.")
+        from ..processing.smart_candidates import parse_hint_times
+        import json
+        if moment_type not in {"all","funny","epic","emotional","other"}: raise ValueError("Неизвестный тип момента")
+        hints=parse_hint_times(hint_times)
         now = datetime.now().astimezone().isoformat(timespec="seconds")
         job_id = uuid4().hex
         self.database.execute(
             """INSERT INTO jobs (
                 id, source_url, source, status, clip_count, clip_duration,
-                aspect_ratio, quality, created_at, updated_at, whisper_model, keep_source
-            ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                aspect_ratio, quality, created_at, updated_at, whisper_model, keep_source, moment_type, streamer_profile_id, hint_times
+            ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 job_id, source_url.strip(), source, int(clip_count), int(clip_duration),
-                aspect_ratio, quality, now, now, whisper_model, int(keep_source),
+                aspect_ratio, quality, now, now, whisper_model, int(keep_source), moment_type, streamer_profile_id, json.dumps(hints),
             ),
         )
         return job_id

@@ -35,11 +35,11 @@ def read_whisper_pcm(wav_path: Path, check_cancelled: Callable[[], None] | None 
     return samples
 
 
-def transcribe_wav(model, wav_path: Path, check_cancelled=None):
+def transcribe_wav(model, wav_path: Path, check_cancelled=None, word_timestamps=True):
     """Use the ndarray path, bypassing incompatible av.open keyword arguments."""
     samples = read_whisper_pcm(wav_path, check_cancelled)
     if check_cancelled is not None:
         check_cancelled()
     return model.transcribe(
-        samples, language=None, beam_size=3, vad_filter=True, word_timestamps=False,
+        samples, language=None, beam_size=3, vad_filter=True, word_timestamps=word_timestamps,
     )

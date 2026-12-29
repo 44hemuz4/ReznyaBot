@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from PySide6.QtWidgets import QGridLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QLabel, QVBoxLayout, QWidget, QPushButton, QFileDialog, QMessageBox
+import json
+from ...services.learning import train_if_needed
 
 from ...database import Database
 from .common import muted_label, page_heading, panel
@@ -47,13 +49,42 @@ class LearningPage(QWidget):
             "характерными словами и итоговым базовым баллом. Причина дизлайка также сохраняется, если ты её выбрал."
         ))
         info_layout.addWidget(muted_label(
-            "Сейчас это сбор качественной обучающей выборки, а не переобучение нейросети после каждого нажатия. "
-            "Когда накопится достаточно размеченных примеров, добавим CatBoost-ранжировщик, проверку на отложенной "
-            "выборке и безопасное переключение модели только при улучшении качества. Qwen пока не дообучается."
+            "Локальный ранжировщик обучается автоматически перед новым заданием. Модель включается только "
+            "если улучшает базовое ранжирование на отдельных записях. Qwen не дообучается; оценки влияют на финальный рейтинг."
         ))
         self.training_state = QLabel("Ранжировщик ещё не обучался")
         self.training_state.setObjectName("SectionTitle")
+        self.training_state.setWordWrap(True)
         info_layout.addWidget(self.training_state)
+        train=QPushButton("Обучить и проверить сейчас")
+        def update():
+            train_if_needed(self.database)
+            self.refresh()
+        train.clicked.connect(update)
+        info_layout.addWidget(train)
+        backup=QPushButton("Сохранить резервную копию памяти")
+        def save_backup():
+            import sqlite3
+            from pathlib import Path
+            from datetime import date
+            name,_=QFileDialog.getSaveFileName(self,"Копия SQLite",f"ReznyaBot_memory_{date.today()}.sqlite3","SQLite (*.sqlite3)")
+            if not name: return
+            dst=Path(name)
+            if dst.resolve()==self.database.path.resolve():
+                QMessageBox.warning(self,"Резервная копия","Выбери другое имя."); return
+            try:
+                # sqlite backup includes committed WAL data; no partial copy even while rating.
+                import tempfile
+                with tempfile.TemporaryDirectory(dir=dst.parent) as temp:
+                    target=Path(temp)/"memory.sqlite3"
+                    source=self.database.connect(); out=sqlite3.connect(target)
+                    try: source.backup(out)
+                    finally: source.close(); out.close()
+                    target.replace(dst)
+                QMessageBox.information(self,"Сохранено","Память и база заданий скопированы. Видео и модели не входят в резервную копию.")
+            except (OSError,sqlite3.Error) as exc: QMessageBox.warning(self,"Ошибка копирования",str(exc))
+        backup.clicked.connect(save_backup)
+        info_layout.addWidget(backup)
         root.addWidget(info)
         root.addStretch(1)
         self.refresh()
@@ -73,7 +104,13 @@ class LearningPage(QWidget):
         self.likes_value.setText(str(likes))
         self.dislikes_value.setText(str(dislikes))
         self.profiles_value.setText(str(profiles.get("amount") or 0))
-        if total < 30:
-            self.training_state.setText(f"Нужно ещё примеров для обучения: ориентир — 30+ оценок (сейчас {total})")
+        row=self.database.fetch_one("SELECT state_json FROM ranker_state WHERE id=1")
+        if row:
+            state=json.loads(row["state_json"])
+            detail=state.get("reason","")
+            if "blended_auc" in state:
+                detail+=f" · AUC база {state['baseline_auc']:.3f} → персонально {state['blended_auc']:.3f} (тест: {state['test_samples']})"
+            detail+=f" · Учтено оценок: {state.get('samples',0)}. Новые оценки учитываются при следующем обучении."
+            self.training_state.setText(detail)
         else:
-            self.training_state.setText("Данных достаточно для первого эксперимента с CatBoost — обучение будет отдельным шагом")
+            self.training_state.setText(f"Первое обучение: 30+ оценок (сейчас {total}), минимум 8 каждого типа, из нескольких записей.")

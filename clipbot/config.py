@@ -24,6 +24,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "vertical_layout_mode": "panel",
     "avatar_rect": [0, 62, 33, 38],
     "avatar_height": 37,
+    "analysis_mode": "smart",  # fast | smart | deep
+    "vision_model": "qwen2.5vl:3b",
+    "subtitles": "pop",
+    "personal_ranking": True,
+    "encoding_backend": "auto",
 }
 
 

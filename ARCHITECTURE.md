@@ -123,3 +123,7 @@ preview_prompt.py выделяет надпись, лениво загружае
 
 ## v0.2.16 — автоподбор
 При первом запуске определяется CPU/RAM/NVIDIA VRAM/драйвер/диск. Whisper CPU int8: base/small/medium/large-v3-turbo; SDXL только при рекомендованной конфигурации NVIDIA (от 6 ГиБ, RAM от 16 ГиБ, драйвер от 580 — консервативный порог). Модели скачиваются по запросу, не при установке. Повторный подбор в настройках; после него перезапуск. AMD/Intel GPU и SD 1.5 пока не интегрированы. Проверка реальной производительности Windows не выполнена.
+
+
+## v0.3.0
+v0.3.0: clip_worker → smart_candidates (аудио/речь/визуальные признаки, разнообразный shortlist) → local_ai (изолированный loopback Ollama, JSON, 3 кадра) → learning (CPU NumPy логистическая регрессия, holdout по VOD, DB ranker_state) → subtitles (ASS word timestamps) → FFmpeg (NVENC/CPU). SQLite v4, additive migrations; feedback.source_group переживает очистку. Кеш в temp/jobs/<id>: transcript.json, candidates.json. Модели Ollama в models/ollama. Падение AI ведёт к резервному отбору с записью в clipbot.log.

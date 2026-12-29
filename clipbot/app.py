@@ -57,6 +57,11 @@ def main() -> int:
                 "\n\nWhisper: " + profile["whisper_model_default"] + " (авто CUDA / CPU)" +
                 "\nГенератор: " + ("SDXL" if profile["preview_supported"] else "не рекомендован для этого ПК") +
                 "\nМодели скачиваются только при использовании. Профиль можно обновить в настройках.")
+        if not config.get("analysis_profile_version"):
+            from .hardware_profile import detect_profile
+            profile=detect_profile()
+            config.data.update(analysis_mode=profile["analysis_mode"],vision_model=profile["vision_model"],analysis_profile_version=1)
+            config.save()
         window = MainWindow(database, config, diagnostics_mode=args.diagnostics)
         window.show()
         logger.info("РезняБот запущен")

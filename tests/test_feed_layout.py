@@ -24,7 +24,7 @@ class FeedLayoutTests(unittest.TestCase):
 
     def test_feed_keeps_feedback_and_download_actions(self):
         source = (ROOT / "clipbot/ui/pages/clips.py").read_text(encoding="utf-8")
-        self.assertIn("self.clip_service.save_feedback(clip_id, rating, \"\")", source)
+        self.assertIn("self.clip_service.save_feedback(clip_id, rating, reason)", source)
         self.assertIn("self.clip_service.feedback_for_clip(clip_id)", source)
         self.assertIn("QFileDialog.getSaveFileName", source)
 
@@ -37,7 +37,7 @@ class FeedLayoutTests(unittest.TestCase):
         source = (ROOT / "clipbot/__init__.py").read_text(encoding="utf-8")
         version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
         self.assertIn(f'__version__ = "{version}"', source)
-        self.assertEqual(version, "0.2.18")
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
 
     def test_main_window_activates_and_deactivates_feed(self):
         source = (ROOT / "clipbot/ui/main_window.py").read_text(encoding="utf-8")

@@ -48,17 +48,19 @@ class ClipService:
             "SELECT id FROM feedback WHERE clip_id=?", (clip_id,)
         )
         features_json = clip.get("features_json") or "{}"
+        source = self.database.fetch_one("SELECT source_url FROM jobs WHERE id=?", (clip["job_id"],)) or {}
+        group=source.get("source_url") or clip["job_id"]
         if existing:
             self.database.execute(
-                """UPDATE feedback SET rating=?, reason=?, features_json=?, created_at=?
+                """UPDATE feedback SET rating=?, reason=?, features_json=?, created_at=?, source_group=?
                    WHERE clip_id=?""",
-                (rating, reason, features_json, now, clip_id),
+                (rating, reason, features_json, now, group, clip_id),
             )
         else:
             self.database.execute(
-                """INSERT INTO feedback (id, job_id, rating, reason, created_at, clip_id, features_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (uuid4().hex, clip["job_id"], rating, reason, now, clip_id, features_json),
+                """INSERT INTO feedback (id, job_id, rating, reason, created_at, clip_id, features_json, source_group)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (uuid4().hex, clip["job_id"], rating, reason, now, clip_id, features_json, group),
             )
 
     def feedback_for_clip(self, clip_id: str) -> dict | None:
