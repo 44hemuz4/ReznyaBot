@@ -1,7 +1,9 @@
 name: Build release
 on:
   push:
-    tags: ['v*.*.*']
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -9,13 +11,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Package
+      - name: Package and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(cat VERSION | tr -d '\r\n')
-          test "v$version" = "$GITHUB_REF_NAME"
+          set -euo pipefail
+          version=$(tr -d '\r\n' < VERSION)
+          tag="v$version"
+          test "$tag" = "$GITHUB_REF_NAME"
           name="ReznyaBot_Desktop_v$version.zip"
           git archive --format=zip --output="$name" HEAD
           sha256sum "$name" > "$name.sha256"
-          gh release create "$GITHUB_REF_NAME" "$name" "$name.sha256" --generate-notes
-        env:
-          GH_TOKEN: ${{ github.token }}
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$name" "$name.sha256" --clobber
+          else
+            gh release create "$tag" "$name" "$name.sha256" --generate-notes
+          fi
