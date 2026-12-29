@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+.venv/
+venv/
+.env
+
+# Runtime data and local machine state
+data/*
+!data/output/
+!data/output/.gitkeep
+!data/temp/
+!data/temp/.gitkeep
+models/*
+!models/.gitkeep
+logs/*
+!logs/.gitkeep
+config.json
+
+# Packaging / IDE
+build/
+dist/
+*.spec
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.zip
+*.sha256
