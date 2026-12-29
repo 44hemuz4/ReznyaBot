@@ -1,9 +1,53 @@
 from pathlib import Path
-from PySide6.QtCore import QThread, Signal, QTimer
-from PySide6.QtWidgets import QMessageBox, QPushButton
+from PySide6.QtCore import QThread, Signal, QTimer, Qt
+from PySide6.QtWidgets import (
+    QDialog, QDialogButtonBox, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
+)
 from .. import __version__
 from ..paths import PROJECT_ROOT
 from .. import updater
+
+class UpdateDialog(QDialog):
+    """Update confirmation independent of the OS/Qt language."""
+
+    def __init__(self, parent, version, notes):
+        super().__init__(parent)
+        self.setWindowTitle("Доступно обновление")
+        self.setModal(True)
+        self.setMinimumWidth(420)
+        layout = QVBoxLayout(self)
+        label = QLabel(f"Версия {version} доступна. Скачать?")
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setWordWrap(True)
+        layout.addWidget(label)
+
+        self.details_button = QPushButton("Показать подробности")
+        self.details_button.setAutoDefault(False)
+        layout.addWidget(self.details_button)
+        self.details = QPlainTextEdit(notes or "Описание обновления отсутствует.")
+        self.details.setReadOnly(True)
+        self.details.setMinimumHeight(180)
+        self.details.hide()
+        layout.addWidget(self.details)
+        self.details_button.clicked.connect(self.toggle_details)
+
+        buttons = QDialogButtonBox()
+        self.yes_button = buttons.addButton("Да", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.no_button = buttons.addButton("Нет", QDialogButtonBox.ButtonRole.RejectRole)
+        self.yes_button.setAutoDefault(False)
+        self.no_button.setDefault(True)
+        self.no_button.setFocus()
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def toggle_details(self):
+        expanded = self.details.isHidden()
+        self.details.setVisible(expanded)
+        self.details_button.setText("Скрыть подробности" if expanded else "Показать подробности")
+        if not expanded:
+            self.adjustSize()
+
 
 class UpdateTask(QThread):
     result=Signal(object); error=Signal(str)
@@ -44,6 +88,6 @@ class UpdateController:
             if self.manual: QMessageBox.information(self.window,'Обновления','Установлена актуальная версия.')
             return
         if self.window._cleanup_busy(): return
-        box=QMessageBox(self.window); box.setWindowTitle('Доступно обновление'); box.setText(f'Версия {info[0]} доступна. Скачать?'); box.setDetailedText(info[1]); box.setStandardButtons(QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No); box.setDefaultButton(QMessageBox.StandardButton.No)
-        if box.exec()==QMessageBox.StandardButton.Yes:
+        box = UpdateDialog(self.window, info[0], info[1])
+        if box.exec() == QDialog.DialogCode.Accepted:
             self.manual=True; QTimer.singleShot(100,lambda:self.start(info))

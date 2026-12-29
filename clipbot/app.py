@@ -5,6 +5,7 @@ import logging
 import sys
 import traceback
 
+from PySide6.QtCore import QLibraryInfo, QTranslator
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -28,6 +29,15 @@ def _exception_hook(exc_type, exc_value, exc_traceback) -> None:
     logger.critical("Необработанная ошибка", exc_info=(exc_type, exc_value, exc_traceback))
 
 
+def _install_russian_qt(app: QApplication) -> None:
+    """Translate built-in Qt buttons and dialogs where the language pack exists."""
+    translator = QTranslator(app)
+    path = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+    if translator.load("qtbase_ru", path) or translator.load("qt_ru", path):
+        app.installTranslator(translator)
+        app._russian_qt_translator = translator
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=APP_NAME)
     parser.add_argument("--diagnostics", action="store_true", help="Открыть страницу диагностики")
@@ -44,6 +54,7 @@ def main() -> int:
             logger.warning("Recovered %s interrupted job(s) into the queue", recovered)
         config = ConfigStore()
         app = QApplication(sys.argv[:1])
+        _install_russian_qt(app)
         app.setApplicationName(APP_NAME)
         app.setWindowIcon(QIcon(str(LOGO_PATH)))
         app.setOrganizationName("ReznyaBot")
