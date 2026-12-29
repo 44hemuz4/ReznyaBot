@@ -1,0 +1,76 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from uuid import uuid4
+
+from ..database import Database
+
+
+class ClipService:
+    def __init__(self, database: Database) -> None:
+        self.database = database
+
+    def add_clip(self, clip: dict) -> None:
+        self.database.execute(
+            """INSERT OR REPLACE INTO clips (
+                id, job_id, file_path, title, start_sec, end_sec, duration,
+                score, transcript, features_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                clip["id"], clip["job_id"], clip["file_path"], clip["title"],
+                float(clip["start_sec"]), float(clip["end_sec"]), float(clip["duration"]),
+                float(clip.get("score", 0)), clip.get("transcript", ""),
+                json.dumps(clip.get("features", {}), ensure_ascii=False),
+                clip.get("created_at") or datetime.now().astimezone().isoformat(timespec="seconds"),
+            ),
+        )
+
+    def list_clips(self, limit: int = 1000) -> list[dict]:
+        return self.database.fetch_all(
+            """SELECT clips.*, jobs.source, jobs.source_url
+               FROM clips JOIN jobs ON jobs.id=clips.job_id
+               ORDER BY clips.created_at DESC LIMIT ?""",
+            (limit,),
+        )
+
+    def get_clip(self, clip_id: str) -> dict | None:
+        return self.database.fetch_one("SELECT * FROM clips WHERE id=?", (clip_id,))
+
+    def save_feedback(self, clip_id: str, rating: int, reason: str = "") -> None:
+        if rating not in (-1, 1):
+            raise ValueError("Оценка должна быть лайком или дизлайком.")
+        clip = self.get_clip(clip_id)
+        if not clip:
+            raise ValueError("Клип уже отсутствует в библиотеке.")
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        existing = self.database.fetch_one(
+            "SELECT id FROM feedback WHERE clip_id=?", (clip_id,)
+        )
+        features_json = clip.get("features_json") or "{}"
+        if existing:
+            self.database.execute(
+                """UPDATE feedback SET rating=?, reason=?, features_json=?, created_at=?
+                   WHERE clip_id=?""",
+                (rating, reason, features_json, now, clip_id),
+            )
+        else:
+            self.database.execute(
+                """INSERT INTO feedback (id, job_id, rating, reason, created_at, clip_id, features_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (uuid4().hex, clip["job_id"], rating, reason, now, clip_id, features_json),
+            )
+
+    def feedback_for_clip(self, clip_id: str) -> dict | None:
+        return self.database.fetch_one(
+            "SELECT rating, reason FROM feedback WHERE clip_id=?", (clip_id,)
+        )
+
+    def statistics(self) -> dict[str, int]:
+        row = self.database.fetch_one(
+            """SELECT COUNT(*) AS total,
+               SUM(CASE WHEN rating=1 THEN 1 ELSE 0 END) AS likes,
+               SUM(CASE WHEN rating=-1 THEN 1 ELSE 0 END) AS dislikes
+               FROM feedback WHERE clip_id IS NOT NULL"""
+        ) or {}
+        return {key: int(row.get(key) or 0) for key in ("total", "likes", "dislikes")}

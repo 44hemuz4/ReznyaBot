@@ -1,0 +1,174 @@
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QAbstractItemView, QHBoxLayout, QLabel, QMessageBox, QPushButton,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from ...services.job_service import JobService
+from .common import page_heading, panel
+
+
+STATUS_LABELS = {
+    "queued": "В очереди",
+    "cancelled": "Отменено",
+    "failed": "Ошибка",
+    "completed": "Готово",
+    "running": "В обработке",
+    "paused": "Пауза",
+}
+
+
+class QueuePage(QWidget):
+    changed = Signal()
+    start_queue_requested = Signal()
+    stop_processing_requested = Signal()
+
+    def __init__(self, job_service: JobService) -> None:
+        super().__init__()
+        self.job_service = job_service
+        root = QVBoxLayout(self)
+        root.setContentsMargins(26, 22, 26, 24)
+        root.addLayout(page_heading(
+            "Очередь",
+            "Скачивание, распознавание речи и создание клипов выполняются локально на этом ПК.",
+        ))
+        card, layout = panel(parent=self)
+        controls = QHBoxLayout()
+        self.refresh_button = QPushButton("Обновить")
+        self.start_button = QPushButton("▶  Запустить очередь")
+        self.start_button.setObjectName("PrimaryButton")
+        self.stop_button = QPushButton("Остановить текущую")
+        self.stop_button.setObjectName("WarningButton")
+        self.stop_button.setEnabled(False)
+        self.stop_button.setObjectName("WarningButton")
+        self.cancel_button = QPushButton("Отменить выбранную")
+        self.cancel_button.setObjectName("WarningButton")
+        self.retry_button = QPushButton("Повторить выбранную")
+        self.retry_button.setObjectName("PrimaryButton")
+        self.delete_button = QPushButton("Удалить выбранную")
+        self.delete_button.setObjectName("DangerButton")
+        self.start_button.setToolTip("Начать обработку ожидающих задач по порядку")
+        self.stop_button.setToolTip("Остановить текущую обработку")
+        self.retry_button.setToolTip("Повторить выбранное задание")
+        controls.addWidget(self.refresh_button)
+        controls.addWidget(self.start_button)
+        controls.addWidget(self.stop_button)
+        controls.addStretch(1)
+        controls.addWidget(self.retry_button)
+        controls.addWidget(self.cancel_button)
+        controls.addWidget(self.delete_button)
+        layout.addLayout(controls)
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels([
+            "Источник", "Ссылка", "Роликов", "Формат", "Статус", "Прогресс", "Создано",
+        ])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setColumnWidth(0, 82)
+        self.table.setColumnWidth(1, 260)
+        self.table.setColumnWidth(2, 65)
+        self.table.setColumnWidth(3, 70)
+        self.table.setColumnWidth(4, 125)
+        self.table.setColumnWidth(5, 95)
+        layout.addWidget(self.table)
+        self.note = QLabel("Очередь сохраняется в SQLite и переживает перезапуск приложения.")
+        self.note.setObjectName("Muted")
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        root.addWidget(card, 1)
+
+        self.refresh_button.clicked.connect(self.refresh)
+        self.start_button.clicked.connect(self.start_queue_requested.emit)
+        self.stop_button.clicked.connect(self.stop_processing_requested.emit)
+        self.cancel_button.clicked.connect(self._cancel_selected)
+        self.retry_button.clicked.connect(self._retry_selected)
+        self.delete_button.clicked.connect(self._delete_selected)
+        self.refresh()
+
+    def set_processing(self, active: bool) -> None:
+        self.start_button.setEnabled(not active)
+        self.stop_button.setEnabled(active)
+
+    def refresh(self) -> None:
+        jobs = self.job_service.list_jobs()
+        self.table.setRowCount(len(jobs))
+        for row_index, job in enumerate(jobs):
+            stage = str(job.get("stage") or STATUS_LABELS.get(job["status"], job["status"]))
+            display = [
+                str(job["source"]).upper(),
+                job["source_url"],
+                str(job["clip_count"]),
+                job["aspect_ratio"],
+                STATUS_LABELS.get(job["status"], job["status"]),
+                f"{int(job.get('progress') or 0)}%",
+                job["created_at"].replace("T", " ")[:16],
+            ]
+            for column, value in enumerate(display):
+                item = QTableWidgetItem(value)
+                item.setData(Qt.ItemDataRole.UserRole, job["id"])
+                if column == 1:
+                    item.setToolTip(job["source_url"])
+                if column == 4:
+                    item.setToolTip(stage)
+                self.table.setItem(row_index, column, item)
+        self.table.resizeRowsToContents()
+        if not jobs:
+            self.note.setText("Очередь пуста. Добавь запись на странице «Новая задача».")
+        else:
+            queued = sum(1 for job in jobs if job["status"] == "queued")
+            running = sum(1 for job in jobs if job["status"] == "running")
+            completed = sum(1 for job in jobs if job["status"] == "completed")
+            self.note.setText(
+                f"Всего заданий: {len(jobs)} · в очереди: {queued} · в обработке: {running} · готово: {completed}. "
+                "Наведи курсор на статус, чтобы увидеть текущий этап."
+            )
+
+    def _selected_job_id(self) -> str | None:
+        row = self.table.currentRow()
+        if row < 0:
+            return None
+        item = self.table.item(row, 0)
+        return str(item.data(Qt.ItemDataRole.UserRole)) if item else None
+
+    def _cancel_selected(self) -> None:
+        job_id = self._selected_job_id()
+        if not job_id:
+            QMessageBox.information(self, "Не выбрано", "Сначала выбери задание в таблице.")
+            return
+        if self.job_service.cancel_job(job_id):
+            self.refresh()
+            self.changed.emit()
+        else:
+            QMessageBox.information(self, "Нельзя отменить", "Это задание уже обрабатывается или завершено. Для текущей обработки используй кнопку «Остановить текущую».")
+
+    def _retry_selected(self) -> None:
+        job_id = self._selected_job_id()
+        if not job_id:
+            QMessageBox.information(self, "Не выбрано", "Сначала выбери задание со статусом «Отменено» или «Ошибка».")
+            return
+        if self.job_service.requeue_job(job_id):
+            self.refresh()
+            self.changed.emit()
+            QMessageBox.information(
+                self, "Задача возвращена в очередь",
+                "Можно исправить исходную причину ошибки (например, доступ к записи или свободное место), "
+                "затем нажать «Запустить очередь». Временные файлы задания сохранены для продолжения загрузки.",
+            )
+        else:
+            QMessageBox.information(self, "Повтор недоступен", "Повторять можно только отменённые задания или задания с ошибкой.")
+
+    def _delete_selected(self) -> None:
+        job_id = self._selected_job_id()
+        if not job_id:
+            QMessageBox.information(self, "Не выбрано", "Сначала выбери отменённое или ошибочное задание.")
+            return
+        if self.job_service.delete_job(job_id):
+            self.refresh()
+            self.changed.emit()
+        else:
+            QMessageBox.information(self, "Удаление недоступно", "Удалять можно только отменённые задания или задания с ошибкой.")

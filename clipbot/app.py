@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+import traceback
+
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from . import APP_NAME
+from .config import ConfigStore
+from .database import Database
+from .logging_setup import configure_logging
+from .paths import ensure_directories
+from .ui.main_window import MainWindow
+from .ui.branding import LOGO_PATH
+from .ui.styles import stylesheet_for_theme
+
+
+logger = logging.getLogger(__name__)
+
+
+def _exception_hook(exc_type, exc_value, exc_traceback) -> None:
+    if issubclass(exc_type, KeyboardInterrupt):
+        sys.__excepthook__(exc_type, exc_value, exc_traceback)
+        return
+    logger.critical("Необработанная ошибка", exc_info=(exc_type, exc_value, exc_traceback))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=APP_NAME)
+    parser.add_argument("--diagnostics", action="store_true", help="Открыть страницу диагностики")
+    args = parser.parse_args()
+
+    ensure_directories()
+    configure_logging()
+    sys.excepthook = _exception_hook
+
+    try:
+        database = Database()
+        recovered = database.recover_interrupted_jobs()
+        if recovered:
+            logger.warning("Recovered %s interrupted job(s) into the queue", recovered)
+        config = ConfigStore()
+        app = QApplication(sys.argv[:1])
+        app.setApplicationName(APP_NAME)
+        app.setWindowIcon(QIcon(str(LOGO_PATH)))
+        app.setOrganizationName("ReznyaBot")
+        app.setStyle("Fusion")
+        app.setStyleSheet(stylesheet_for_theme(str(config.get("theme", "dark"))))
+        if not config.get("hardware_profile_version"):
+            from .hardware_profile import detect_profile, apply_profile
+            profile = detect_profile()
+            apply_profile(config, profile)
+            QMessageBox.information(None, "Подбор моделей", profile["hardware_summary"] +
+                "\n\nWhisper: " + profile["whisper_model_default"] + " (авто CUDA / CPU)" +
+                "\nГенератор: " + ("SDXL" if profile["preview_supported"] else "не рекомендован для этого ПК") +
+                "\nМодели скачиваются только при использовании. Профиль можно обновить в настройках.")
+        window = MainWindow(database, config, diagnostics_mode=args.diagnostics)
+        window.show()
+        logger.info("РезняБот запущен")
+        return app.exec()
+    except Exception as exc:
+        logger.exception("Ошибка запуска приложения")
+        try:
+            app = QApplication.instance() or QApplication(sys.argv[:1])
+            QMessageBox.critical(None, "Ошибка запуска РезняБота", f"Не удалось запустить приложение:\n\n{exc}")
+        except Exception:
+            print(f"Не удалось запустить РезняБота: {exc}", file=sys.stderr)
+        return 1

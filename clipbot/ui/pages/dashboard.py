@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+
+from ...config import ConfigStore
+from ...database import Database
+from ...hardware import get_hardware_snapshot
+from ...paths import PROJECT_ROOT
+from .common import muted_label, page_heading, panel
+
+
+class DashboardPage(QWidget):
+    new_task_requested = Signal()
+    refresh_requested = Signal()
+
+    def __init__(self, database: Database, config: ConfigStore) -> None:
+        super().__init__()
+        self.database = database
+        self.config = config
+        root = QVBoxLayout(self)
+        root.setContentsMargins(26, 22, 26, 24)
+        root.setSpacing(14)
+        root.addLayout(page_heading("Обзор", "Рабочее пространство РезняБота"))
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(12)
+        self.jobs_card, self.jobs_value = self._metric_card("Заданий в очереди", "0")
+        self.clips_card, self.clips_value = self._metric_card("Готовых роликов", "0")
+        self.disk_card, self.disk_value = self._metric_card("Свободно на диске", "—")
+        top_row.addWidget(self.jobs_card)
+        top_row.addWidget(self.clips_card)
+        top_row.addWidget(self.disk_card)
+        root.addLayout(top_row)
+
+        content = QHBoxLayout()
+        content.setSpacing(14)
+        intro, intro_layout = panel(parent=self)
+        intro_title = QLabel("Найди лучшие моменты из своих видео")
+        intro_title.setObjectName("IntroTitle")
+        intro_text = muted_label(
+            "Добавь завершённую запись YouTube или Twitch. РезняБот скачает доступный VOD, "
+            "распознает речь, найдёт кандидатов и создаст первые клипы. "
+            "Отбор пока использует прозрачный базовый алгоритм; оценки сохраняются для будущего обучения."
+        )
+        intro_text.setMinimumHeight(52)
+        start_button = QPushButton("＋  Новая задача")
+        start_button.setObjectName("PrimaryButton")
+        start_button.setFixedWidth(180)
+        start_button.clicked.connect(self.new_task_requested.emit)
+        intro_layout.addWidget(intro_title)
+        intro_layout.addWidget(intro_text)
+        intro_layout.addSpacing(6)
+        intro_layout.addWidget(start_button, 0, Qt.AlignmentFlag.AlignLeft)
+        content.addWidget(intro, 3)
+
+        system, system_layout = panel("Система", self)
+        self.system_labels: dict[str, QLabel] = {}
+        for key, label_text in (
+            ("cpu", "Процессор"),
+            ("ram", "Оперативная память"),
+            ("gpu_name", "Видеокарта"),
+            ("gpu_memory", "Видеопамять"),
+        ):
+            row = QHBoxLayout()
+            caption = QLabel(label_text)
+            caption.setObjectName("Muted")
+            value = QLabel("—")
+            value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            value.setWordWrap(True)
+            self.system_labels[key] = value
+            row.addWidget(caption, 1)
+            row.addWidget(value, 2)
+            system_layout.addLayout(row)
+        refresh = QPushButton("Обновить показатели")
+        refresh.clicked.connect(self.refresh_requested.emit)
+        system_layout.addWidget(refresh)
+        content.addWidget(system, 2)
+        root.addLayout(content)
+
+        recent, recent_layout = panel("Последние задания", self)
+        self.recent_label = muted_label("Здесь появятся задания, которые ты добавишь в РезняБот.")
+        recent_layout.addWidget(self.recent_label)
+        root.addWidget(recent)
+        root.addStretch(1)
+
+    def _metric_card(self, caption: str, initial: str) -> tuple[QFrame, QLabel]:
+        card = QFrame(self)
+        card.setObjectName("MetricCard")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(16, 13, 16, 13)
+        value = QLabel(initial)
+        value.setObjectName("MetricValue")
+        label = QLabel(caption)
+        label.setObjectName("MetricCaption")
+        layout.addWidget(value)
+        layout.addWidget(label)
+        return card, value
+
+    def refresh(self) -> None:
+        counts = {row["status"]: row["amount"] for row in self.database.fetch_all(
+            "SELECT status, COUNT(*) AS amount FROM jobs GROUP BY status"
+        )}
+        queued = int(counts.get("queued", 0))
+        self.jobs_value.setText(str(queued))
+        videos = 0
+        output = self.config.path_value("output_dir")
+        try:
+            videos = sum(1 for path in output.iterdir() if path.is_file() and path.suffix.lower() in {".mp4", ".mkv", ".mov", ".webm", ".avi"})
+        except OSError:
+            pass
+        self.clips_value.setText(str(videos))
+        snapshot = get_hardware_snapshot(PROJECT_ROOT)
+        self.disk_value.setText(snapshot["disk_free"])
+        for key, label in self.system_labels.items():
+            label.setText(snapshot.get(key, "—"))
+        jobs = self.database.fetch_all(
+            "SELECT source, source_url, status, created_at FROM jobs ORDER BY created_at DESC LIMIT 3"
+        )
+        if jobs:
+            lines = []
+            for job in jobs:
+                url = job["source_url"]
+                short_url = url if len(url) <= 68 else url[:65] + "…"
+                lines.append(f"• {job['source'].upper()}  ·  {short_url}  ·  {job['status']}")
+            self.recent_label.setText("\n".join(lines))
+        else:
+            self.recent_label.setText("Здесь появятся задания, которые ты добавишь в РезняБот.")
