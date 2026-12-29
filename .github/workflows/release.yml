@@ -10,7 +10,9 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - name: Package and publish
         shell: bash
         env:
@@ -19,9 +21,12 @@ jobs:
           set -euo pipefail
           version=$(tr -d '\r\n' < VERSION)
           tag="v$version"
-          test "$tag" = "$GITHUB_REF_NAME"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            test "$GITHUB_REF_NAME" = "$tag"
+          fi
+          git rev-parse --verify "refs/tags/$tag"
           name="ReznyaBot_Desktop_v$version.zip"
-          git archive --format=zip --output="$name" HEAD
+          git archive --format=zip --output="$name" "$tag"
           sha256sum "$name" > "$name.sha256"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "$name" "$name.sha256" --clobber
