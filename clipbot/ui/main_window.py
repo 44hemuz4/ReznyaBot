@@ -30,6 +30,7 @@ from .pages.streamers import StreamersPage
 from .styles import stylesheet_for_theme
 from .branding import LOGO_PATH, ICON_PATH
 from .log_dock import LogDock
+from .notifications import JobNotifier
 
 
 logger = logging.getLogger(__name__)
@@ -214,6 +215,10 @@ class MainWindow(QMainWindow):
         self.queue.stop_processing_requested.connect(self._stop_current_job)
         self.settings.settings_saved.connect(self._refresh_summary_pages)
         self.settings.theme_changed.connect(self._apply_theme)
+        self.notifier = JobNotifier(self, config)
+        self.settings.notifications_changed.connect(self.notifier.sync_enabled)
+        self.settings.notification_test_requested.connect(self._test_notification)
+
         self.clips.feedback_saved.connect(self.learning.refresh)
         self.library.cleanup_requested.connect(self._cleanup_library)
 
@@ -314,13 +319,21 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"{stage} · {progress}%")
         self.queue.refresh()
 
+    def _test_notification(self) -> None:
+        if self.notifier.test_message():
+            self.statusBar().showMessage("Запрос уведомления отправлен Windows", 6000)
+        else:
+            self.statusBar().showMessage("Системные уведомления недоступны или отключены", 8000)
+
     def _on_job_completed(self, job_id: str, count: int) -> None:
         self.last_worker_message = f"Готово: создано клипов — {count}. Задание {job_id[:8]}."
         logger.info(self.last_worker_message)
+        self.notifier.completed(job_id, count)
 
     def _on_job_failed(self, job_id: str, error: str) -> None:
         self.last_worker_message = f"Ошибка задания {job_id[:8]}: {error}"
         logger.error(self.last_worker_message)
+        self.notifier.failed(job_id)
 
     def _on_job_cancelled(self, job_id: str) -> None:
         self.last_worker_message = f"Обработка задания {job_id[:8]} отменена."

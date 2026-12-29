@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+    QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
@@ -14,6 +14,8 @@ from ..vertical_settings import VerticalSettings
 class SettingsPage(QWidget):
     settings_saved = Signal()
     theme_changed = Signal(str)
+    notifications_changed = Signal()
+    notification_test_requested = Signal()
 
     def __init__(self, config: ConfigStore) -> None:
         super().__init__()
@@ -46,6 +48,21 @@ class SettingsPage(QWidget):
         appearance_layout.addLayout(appearance_form)
         content_layout.addWidget(appearance)
         self.theme_combo.currentIndexChanged.connect(self._save_theme)
+
+        notifications, notifications_layout = panel("Уведомления Windows", self)
+        self.notifications_check = QCheckBox("Уведомлять о готовых нарезках и ошибках")
+        self.notifications_check.setChecked(bool(config.get("desktop_notifications", True)))
+        notifications_layout.addWidget(self.notifications_check)
+        notifications_layout.addWidget(muted_label(
+            "Системное уведомление появится даже при свёрнутом РезняБоте. "
+            "Проверь, разрешены ли уведомления в Windows и отключён ли режим «Не беспокоить»."
+        ))
+        self.notification_test = QPushButton("Проверить уведомления")
+        self.notification_test.setEnabled(self.notifications_check.isChecked())
+        notifications_layout.addWidget(self.notification_test)
+        self.notification_test.clicked.connect(lambda _checked=False: self.notification_test_requested.emit())
+        self.notifications_check.toggled.connect(self._save_notifications)
+        content_layout.addWidget(notifications)
 
         hardware, hardware_layout = panel("Автоподбор моделей", self)
         self.hardware_label = muted_label(str(config.get("hardware_summary", "Профиль не определён")))
@@ -206,6 +223,11 @@ class SettingsPage(QWidget):
 
         content_layout.addStretch(1)
         self._refresh_output_label()
+
+    def _save_notifications(self, enabled: bool) -> None:
+        self.config.set("desktop_notifications", enabled)
+        self.notification_test.setEnabled(enabled)
+        self.notifications_changed.emit()
 
     def _save_theme(self) -> None:
         theme = str(self.theme_combo.currentData() or "dark")
