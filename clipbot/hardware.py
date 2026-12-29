@@ -43,6 +43,7 @@ def get_gpu_info() -> dict[str, str]:
             check=False,
             encoding="utf-8",
             errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
         if result.returncode != 0 or not result.stdout.strip():
             return {"available": "no", "name": "NVIDIA GPU не отвечает", "memory": "—", "driver": "—"}

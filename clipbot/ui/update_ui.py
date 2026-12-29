@@ -82,8 +82,8 @@ class UpdateController:
     def done(self, info):
         if isinstance(info,Path):
             if self.window._cleanup_busy():
-                QMessageBox.information(self.window,'Обновление','Архив скачан. Закрой программу после завершения задач и запусти START.bat.'); return
-            QMessageBox.information(self.window,'Обновление','Архив проверен. Закрой программу и запусти START.bat для установки.'); return
+                QMessageBox.information(self.window,'Обновление','Архив скачан. Закрой программу после завершения задач и запусти ярлык «РезняБот» или START.bat.'); return
+            QMessageBox.information(self.window,'Обновление','Архив проверен. Закрой программу и запусти ярлык «РезняБот» или START.bat для установки.'); return
         if info is None:
             if self.manual: QMessageBox.information(self.window,'Обновления','Установлена актуальная версия.')
             return

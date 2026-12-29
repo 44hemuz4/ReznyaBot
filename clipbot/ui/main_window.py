@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QPixmap, QIcon
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton,
     QStackedWidget, QVBoxLayout, QWidget,
@@ -28,7 +28,8 @@ from .pages.queue import QueuePage
 from .pages.settings import SettingsPage
 from .pages.streamers import StreamersPage
 from .styles import stylesheet_for_theme
-from .branding import LOGO_PATH
+from .branding import LOGO_PATH, ICON_PATH
+from .log_dock import LogDock
 
 
 logger = logging.getLogger(__name__)
@@ -68,6 +69,7 @@ class MainWindow(QMainWindow):
         self.last_worker_message = ""
 
         self.setWindowTitle(f"{APP_NAME} · {__version__}")
+        self.setWindowIcon(QIcon(str(ICON_PATH)))
         self.resize(1380, 900)
         self.setMinimumSize(1080, 720)
 
@@ -192,6 +194,17 @@ class MainWindow(QMainWindow):
             self.page_indices[key] = self.stack.addWidget(page)
         right_layout.addWidget(self.stack, 1)
         shell.addWidget(right, 1)
+
+        self.log_dock = LogDock(self)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.log_dock)
+        self.log_dock.hide()
+        self.log_button = QPushButton("Журнал")
+        self.log_button.setCheckable(True)
+        self.log_button.setToolTip("Открыть журнал работы и ошибок")
+        self.log_button.toggled.connect(self.log_dock.setVisible)
+        self.log_dock.visibilityChanged.connect(self.log_button.setChecked)
+        header_layout.insertWidget(2, self.log_button)
+        self.resizeDocks([self.log_dock], [220], Qt.Orientation.Vertical)
 
         self.statusBar().showMessage("Готово · локальная база данных подключена")
         self.dashboard.new_task_requested.connect(lambda: self.show_page("new_task"))

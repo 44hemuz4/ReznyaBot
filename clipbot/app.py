@@ -15,7 +15,8 @@ from .database import Database
 from .logging_setup import configure_logging
 from .paths import ensure_directories
 from .ui.main_window import MainWindow
-from .ui.branding import LOGO_PATH
+from .ui.branding import ICON_PATH
+from .windows_shell import register_app_identity, install_shortcut
 from .ui.styles import stylesheet_for_theme
 
 
@@ -53,10 +54,12 @@ def main() -> int:
         if recovered:
             logger.warning("Recovered %s interrupted job(s) into the queue", recovered)
         config = ConfigStore()
+        register_app_identity()
         app = QApplication(sys.argv[:1])
         _install_russian_qt(app)
         app.setApplicationName(APP_NAME)
-        app.setWindowIcon(QIcon(str(LOGO_PATH)))
+        app.setApplicationDisplayName(APP_NAME)
+        app.setWindowIcon(QIcon(str(ICON_PATH)))
         app.setOrganizationName("ReznyaBot")
         app.setStyle("Fusion")
         app.setStyleSheet(stylesheet_for_theme(str(config.get("theme", "dark"))))
@@ -75,6 +78,7 @@ def main() -> int:
             config.save()
         window = MainWindow(database, config, diagnostics_mode=args.diagnostics)
         window.show()
+        install_shortcut()
         logger.info("РезняБот запущен")
         return app.exec()
     except Exception as exc:

@@ -54,7 +54,7 @@ class StylesheetTests(unittest.TestCase):
         self.assertEqual(LOGO_PATH.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
         self.assertIn('QLabel("на тиктоки")', main)
         self.assertIn('QPixmap(str(LOGO_PATH))', main)
-        self.assertIn('app.setWindowIcon(QIcon(str(LOGO_PATH)))', app)
+        self.assertIn('app.setWindowIcon(QIcon(str(ICON_PATH)))', app)
 
     def test_application_metadata_uses_reznyabot_brand(self):
         root = Path(__file__).parents[1]
