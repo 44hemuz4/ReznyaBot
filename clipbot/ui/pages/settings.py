@@ -100,7 +100,7 @@ class SettingsPage(QWidget):
         delete_btn=QPushButton("Удалить выбранную группу моделей")
         def delete_models():
             if self.busy_check():
-                QMessageBox.information(self,"Модели","Сначала останови нарезку и генерацию превью."); return
+                QMessageBox.information(self,"Модели","Сначала останови нарезку."); return
             if QMessageBox.question(self,"Удаление моделей","Удалить только выбранный локальный кеш? При необходимости он скачается снова.")!=QMessageBox.StandardButton.Yes: return
             if self.busy_check():
                 QMessageBox.information(self,"Модели","Началась обработка; удаление отменено."); return
@@ -138,25 +138,6 @@ class SettingsPage(QWidget):
         speech.currentIndexChanged.connect(lambda _: config.set("speech_backend", speech.currentData()))
         hardware_layout.addWidget(muted_label("Распознавание речи: CUDA при наличии совместимых библиотек и свободной VRAM, иначе CPU."))
         hardware_layout.addWidget(speech)
-        backend = QComboBox()
-        for label, value in [("Авто / NVIDIA", "auto"), ("AMD / Intel · DirectML (своя сборка)", "directml"), ("AMD ROCm / Intel XPU · нативный (своя сборка)", "native"), ("CPU · медленно (своя сборка)", "cpu")]:
-            backend.addItem(label, value)
-        backend.setCurrentIndex(max(0, backend.findData(config.get("preview_backend", "auto"))))
-        backend.currentIndexChanged.connect(lambda _: config.set("preview_backend", backend.currentData()))
-        hardware_layout.addWidget(muted_label("Движок обложек. Для AMD/Intel требуется заранее установленная совместимая portable-сборка ComfyUI и SDXL."))
-        hardware_layout.addWidget(backend)
-        custom = QLineEdit(str(config.get("preview_custom_root", "")))
-        custom.setPlaceholderText("Путь к своей portable-сборке ComfyUI (необязательно)")
-        custom.editingFinished.connect(lambda: config.set("preview_custom_root", custom.text().strip()))
-        hardware_layout.addWidget(custom)
-        browse = QPushButton("Выбрать папку ComfyUI")
-        def pick_runtime():
-            folder = QFileDialog.getExistingDirectory(self, "Папка ComfyUI")
-            if folder:
-                custom.setText(folder)
-                config.set("preview_custom_root", folder)
-        browse.clicked.connect(pick_runtime)
-        hardware_layout.addWidget(browse)
         content_layout.addWidget(hardware)
         intelligence, intel_layout=panel("Умный отбор и субтитры",self)
         mode=QComboBox()

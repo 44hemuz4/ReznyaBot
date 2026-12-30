@@ -1,460 +1,423 @@
-import random
-from pathlib import Path
-import json
-import logging
-from threading import Event
+"""A compact publication workspace. No image generation or image mutation."""
+from __future__ import annotations
+
 from datetime import datetime
-from PySide6.QtCore import QThread, Signal, Slot, Qt, QUrl
-from PySide6.QtGui import QPixmap, QDesktopServices
-from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QComboBox,QLineEdit,QTextEdit,QFileDialog,QMessageBox,QScrollArea,QProgressBar,QSlider,QInputDialog)
+import json
+from pathlib import Path
+
+from PySide6.QtCore import QThread, Signal, Qt, QUrl
+from PySide6.QtGui import QPixmap, QImageReader, QDesktopServices
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QLabel, QPushButton,
+    QComboBox, QLineEdit, QTextEdit, QFileDialog, QMessageBox, QScrollArea,
+    QFrame, QSizePolicy,
+)
+
 from ...paths import DATA_DIR
-from ...processing.visual import best_reference, frame_jpeg
-from ...processing.local_ai import LocalAI
-from ...runtime_tools import find_ffmpeg_pair
 from ...services.publishing import youtube_credentials, upload_youtube
-from ...services.preview_runtime import generate_preview, installation_needed, PreviewCancelled
-from ...services.preview_prompt import split_scene_and_caption, translate_local, compose_prompt, needs_translation, translator_ready, make_cover_brief, validated_cover_prompt
-from ..preview_caption import compose_cover
 from ...services.browser_export import existing_file, open_upload_page, tiktok_caption, UPLOAD_URLS
+from .common import page_heading, panel, muted_label
+
 
 class Task(QThread):
-    done=Signal(object)
-    failed=Signal(str)
+    done = Signal(object)
+    failed = Signal(str)
+
     def __init__(self, fn):
-        super().__init__(); self.fn=fn
-    def run(self):
-        try: self.done.emit(self.fn())
-        except Exception as e: self.failed.emit(str(e))
-
-class PreviewTask(QThread):
-    progress=Signal(str,int)
-    translated=Signal(str)
-    done=Signal(object)
-    failed=Signal(str)
-
-    def __init__(self,scene,ratio,output,options,parent=None):
-        super().__init__(parent)
-        self.scene=scene; self.ratio=ratio; self.output=output; self.options=options
-        self.cancel_event=Event()
-
-    def cancel(self):
-        self.cancel_event.set()
+        super().__init__()
+        self.fn = fn
 
     def run(self):
         try:
-            def check():
-                if self.cancel_event.is_set(): raise PreviewCancelled("Генерация остановлена")
-            if self.options.get("smart_reference"):
-                self.progress.emit("Подбор читаемого кадра…",-1)
-                ffmpeg,_=find_ffmpeg_pair()
-                if not ffmpeg:
-                    import imageio_ffmpeg
-                    ffmpeg=imageio_ffmpeg.get_ffmpeg_exe()
-                self.options["timestamp"]=best_reference(ffmpeg,self.options["reference"],self.options["duration"],check)
-            scene=self.scene
-            if self.options.get("refine_prompt"):
-                try:
-                    self.progress.emit("Qwen уточняет идею обложки по кадру и репликам…",-1)
-                    images=[]
-                    if self.options.get("reference"):
-                        ffmpeg,_=find_ffmpeg_pair()
-                        if not ffmpeg:
-                            import imageio_ffmpeg
-                            ffmpeg=imageio_ffmpeg.get_ffmpeg_exe()
-                        images=[frame_jpeg(ffmpeg,self.options["reference"],self.options.get("timestamp") or 0,check)]
-                    with LocalAI(self.options["vision_model"],check,lambda s:self.progress.emit(s,-1)) as ai:
-                        scene=validated_cover_prompt(ai.ask(make_cover_brief(scene,self.options.get("transcript",""),
-                            self.options["caption"],bool(images)),images,max_tokens=350))
-                except Exception:
-                    check()
-                    logging.getLogger(__name__).exception("Cover prompt refinement failed")
-                    self.progress.emit("AI-подготовка недоступна · локальный перевод",-1)
-            english=translate_local(scene,self.progress.emit,self.cancel_event.is_set)
-            self.translated.emit(english)
-            prompt=compose_prompt(english,self.options["style"],self.options["caption"])
-            final=generate_preview(prompt,self.ratio,self.output,self.progress.emit,self.cancel_event.is_set,
-                quality=self.options["quality"],model=self.options["model"],
-                reference=self.options["reference"],timestamp=self.options["timestamp"],denoise=self.options["denoise"], backend=self.options.get("backend", "auto"), custom_root=self.options.get("custom_root"))
-            self.done.emit({"path":final,"english":english,"caption":self.options["caption"],"position":self.options["position"],"logos":self.options["logos"]})
-        except PreviewCancelled as exc:
-            self.failed.emit(str(exc))
+            self.done.emit(self.fn())
         except Exception as exc:
-            logging.getLogger(__name__).exception("Preview generation failed")
             self.failed.emit(str(exc))
 
 
 class PublishingPage(QWidget):
-    def __init__(self, service, queue_busy=lambda:False, config=None):
-        super().__init__(); self.service=service; self.task=None; self.image_path=None
-        self.preview_task=None; self.queue_busy=queue_busy; self.config=config
-        self.base_image_path=None; self.reference=None; self.reference_time=None; self.logos=[None,None]; self.auto_caption=""
-        root=QVBoxLayout(self); scroll=QScrollArea(); scroll.setWidgetResizable(True); root.addWidget(scroll)
-        body=QWidget(); scroll.setWidget(body); layout=QVBoxLayout(body); layout.setContentsMargins(22,18,22,22); layout.setSpacing(12)
-        def section(text):
-            label=QLabel(text); label.setObjectName("SectionTitle"); layout.addWidget(label)
-        def note(text):
-            label=QLabel(text); label.setWordWrap(True); label.setObjectName("Muted"); layout.addWidget(label)
-        def button(text, fn):
-            b=QPushButton(text); b.clicked.connect(fn); layout.addWidget(b); return b
-        heading=QLabel('Публикация через браузер'); heading.setObjectName('PageTitle'); layout.addWidget(heading)
-        hint=QLabel('Используется твой обычный браузер и уже открытый аккаунт. OAuth JSON не нужен. Выбери клип, открой площадку, вставь путь к файлу в окно загрузки и подтверди публикацию сам.')
-        hint.setWordWrap(True); hint.setObjectName('PanelHint'); layout.addWidget(hint)
-        section('1. Выбери клип')
-        self.clips=QComboBox(); layout.addWidget(self.clips)
-        preview_heading=QLabel('2. Создай обложку (необязательно)'); preview_heading.setObjectName('SectionTitle'); layout.addWidget(preview_heading)
-        preview_hint=QLabel('Локальный перевод русского промпта, стили и перерисовка по референсу. Для узнаваемого аватара добавь свою картинку или кадр.')
-        preview_hint.setWordWrap(True); layout.addWidget(preview_hint)
-        self.prompt=QTextEdit(); self.prompt.setPlaceholderText('Опиши будущую обложку по-русски или по-английски'); self.prompt.setMaximumHeight(100); layout.addWidget(self.prompt)
-        self.english_prompt=QTextEdit(); self.english_prompt.setPlaceholderText('Английский вариант заполняется автоматически; при желании измени вручную'); self.english_prompt.setMaximumHeight(84); layout.addWidget(self.english_prompt)
-        self.prompt.textChanged.connect(self.prompt_changed)
-        button('✨ Идея превью из клипа',self.suggest_cover)
-        note('Формат, стиль и качество. Высокое качество требует больше времени и памяти.')
-        options=QHBoxLayout(); layout.addLayout(options)
-        self.ratio=QComboBox()
-        self.ratio.addItem('16:9 · YouTube','16:9')
-        self.ratio.addItem('9:16 · Shorts / TikTok','9:16')
-        options.addWidget(self.ratio)
-        self.style=QComboBox()
-        for text,key in (('Игровой','gaming'),('Мемный','meme'),('Эпичный','epic'),('Без стилевого пресета','neutral')): self.style.addItem(text,key)
-        options.addWidget(self.style)
-        self.quality=QComboBox(); self.quality.addItem('Стандарт · 1024×576 / 26 шагов','standard'); self.quality.addItem('Высокое · 1280×720 / 32 шага','high'); options.addWidget(self.quality)
-        self.model=QComboBox(); self.model.addItem('SDXL Base · существующая модель','base'); self.model.addItem('Juggernaut XL · кино/реализм (+7,1 ГБ)','juggernaut'); layout.addWidget(self.model)
-        if config:
-            self.quality.setCurrentIndex(max(0,self.quality.findData(config.get('preview_quality'))))
-            note('Профиль ПК: '+str(config.get('hardware_summary',''))+' · модели скачиваются по запросу.')
-        note('Умный кадр выбирается по AI-оценке события или чёткости/яркости. Можно выбрать случайный или ручной референс.')
-        self.ref_mode=QComboBox(); self.ref_mode.addItem('Умный кадр клипа', 'smart'); self.ref_mode.addItem('Случайный кадр клипа', 'random'); self.ref_mode.addItem('Ручной референс', 'manual'); self.ref_mode.addItem('Без референса', 'none'); layout.addWidget(self.ref_mode)
-        self.ref_mode.currentIndexChanged.connect(self.reference_mode_changed)
-        refs=QHBoxLayout(); layout.addLayout(refs)
-        for label, fn in (('Картинка-референс',self.pick_reference),('Кадр из клипа',self.pick_frame),('Убрать',self.clear_reference)):
-            b=QPushButton(label); b.clicked.connect(fn); refs.addWidget(b)
-        self.ref_label=QLabel('Умный подбор детального кадра'); self.ref_label.setWordWrap(True); layout.addWidget(self.ref_label)
-        self.denoise_label=QLabel('Сила перерисовки: 55% (меньше — ближе к референсу)'); layout.addWidget(self.denoise_label)
-        self.denoise=QSlider(Qt.Orientation.Horizontal); self.denoise.setRange(15,90); self.denoise.setValue(55); self.denoise.setEnabled(True); self.denoise.valueChanged.connect(lambda value:self.denoise_label.setText(f'Сила перерисовки: {value}% (меньше — ближе к референсу)')); layout.addWidget(self.denoise)
-        self.preview=QLabel('Нет обложки'); self.preview.setMinimumHeight(200); self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter); layout.addWidget(self.preview)
-        actions=QHBoxLayout(); layout.addLayout(actions)
-        self.generate_button=QPushButton('Сгенерировать'); self.generate_button.setObjectName('PrimaryButton'); self.generate_button.clicked.connect(self.generate); actions.addWidget(self.generate_button)
-        self.cancel_button=QPushButton('Остановить'); self.cancel_button.setObjectName('WarningButton'); self.cancel_button.setEnabled(False); self.cancel_button.clicked.connect(self.cancel_preview); actions.addWidget(self.cancel_button)
-        self.preview_progress=QProgressBar(); self.preview_progress.setRange(0,100); self.preview_progress.setValue(0); self.preview_progress.hide(); layout.addWidget(self.preview_progress)
-        self.preview_status=QLabel('Готов к генерации.'); self.preview_status.setWordWrap(True); self.preview_status.setObjectName('PanelHint'); layout.addWidget(self.preview_status)
-        button('Загрузить свою обложку',self.pick)
-        self.caption=QLineEdit(); self.caption.setPlaceholderText('Надпись (например, ДОЛГ). Берётся из кавычек после слова «надпись»'); self.caption.setMaxLength(120); layout.addWidget(self.caption)
-        self.caption_position=QComboBox(); self.caption_position.addItem('Надпись сверху','top'); self.caption_position.addItem('Надпись снизу','bottom'); layout.addWidget(self.caption_position)
-        logos=QHBoxLayout(); layout.addLayout(logos)
-        self.logo_buttons=[]
-        for i,label in enumerate(('Логотип слева','Логотип справа')):
-            b=QPushButton(label); b.clicked.connect(lambda checked=False,i=i:self.pick_logo(i)); logos.addWidget(b); self.logo_buttons.append(b)
-        clear_logos=QPushButton('Убрать логотипы'); clear_logos.clicked.connect(self.clear_logos); logos.addWidget(clear_logos)
-        button('Сохранить обложку с надписью',self.save_image).setObjectName('SuccessButton')
-        button('Копировать путь к обложке',self.copy_cover_path)
-        section('3. Название и описание')
-        self.title=QLineEdit(); self.title.setPlaceholderText('Название'); layout.addWidget(self.title)
-        self.description=QTextEdit(); self.description.setPlaceholderText('Описание и хештеги'); self.description.setMaximumHeight(120); layout.addWidget(self.description)
-        button('Заполнить из клипа',self.metadata)
-        section('4. Экспорт в браузер')
-        note('Откроется сайт площадки. Выбери файл, вставь название и описание и подтверди публикацию самостоятельно.')
-        platforms=QHBoxLayout(); layout.addLayout(platforms)
-        for platform,label in (('youtube','Экспорт в YouTube Shorts'),('tiktok','Экспорт в TikTok')):
-            export=QPushButton(label); export.setObjectName('SuccessButton'); export.setMinimumHeight(48)
-            export.clicked.connect(lambda checked=False, platform=platform: self.browser_export(platform))
-            platforms.addWidget(export)
-        path_actions=QHBoxLayout(); layout.addLayout(path_actions)
-        for label, fn in (('Копировать путь к видео',self.copy_video_path),('Открыть папку клипа',self.open_clip_folder)):
-            action=QPushButton(label); action.clicked.connect(fn); path_actions.addWidget(action)
-        text_actions=QHBoxLayout(); layout.addLayout(text_actions)
-        for label, fn in (
-            ('Копировать название',lambda: self.copy_text(self.title.text(),'Название')),
-            ('Копировать описание',lambda: self.copy_text(self.description.toPlainText(),'Описание')),
-            ('Подпись TikTok',lambda: self.copy_text(tiktok_caption(self.title.text(),self.description.toPlainText()),'Подпись TikTok')),
-        ):
-            action=QPushButton(label); action.clicked.connect(fn); text_actions.addWidget(action)
-        self.status=QLabel('Выбери клип для публикации.'); self.status.setWordWrap(True); self.status.setObjectName('PanelHint'); layout.addWidget(self.status)
-        advanced=button('Дополнительно: YouTube API (OAuth JSON)',lambda checked: self.api_panel.setVisible(checked))
-        advanced.setCheckable(True)
-        self.api_panel=QWidget(); api_layout=QVBoxLayout(self.api_panel)
-        api_hint=QLabel('Не требуется для экспорта через браузер. Нужен отдельный OAuth Desktop client и зависимости publishing.txt.')
-        api_hint.setWordWrap(True); api_layout.addWidget(api_hint)
-        auth=QPushButton('Подключить YouTube API'); auth.clicked.connect(self.auth); api_layout.addWidget(auth)
-        self.privacy=QComboBox(); self.privacy.addItems(['private','unlisted','public']); api_layout.addWidget(self.privacy)
-        upload=QPushButton('Загрузить через YouTube API'); upload.clicked.connect(self.upload); api_layout.addWidget(upload)
-        layout.addWidget(self.api_panel); self.api_panel.hide()
+    publication_changed = Signal()
+
+    def __init__(self, service, config=None):
+        super().__init__()
+        self.service = service
+        self.config = config
+        self.task = None
+        self.image_path = None
+        self._active_clip_id = None
+        self._drafts = {}
+        self._clip_data = {}
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        scroll = self._scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        root.addWidget(scroll)
+        body = QWidget()
+        scroll.setWidget(body)
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(26, 22, 26, 24)
+        layout.setSpacing(14)
+        layout.addLayout(page_heading("Публикация", "Подготовь ролик и открой нужную площадку. Публикацию подтверждаешь сам в браузере."))
+
+        def button(text, fn, parent_layout, primary=False):
+            b = QPushButton(text)
+            if primary:
+                b.setObjectName("PrimaryButton")
+            b.clicked.connect(fn)
+            parent_layout.addWidget(b)
+            return b
+
+        clip_panel, clip_layout = panel("Выбранный клип", body)
+        filters = QHBoxLayout()
+        self.channel = QComboBox()
+        self.channel.setMinimumWidth(140)
+        filters.addWidget(self.channel, 1)
+        self.state_filter = QComboBox()
+        self.state_filter.addItem("Все клипы", "")
+        self.state_filter.addItem("Не опубликованы", "unpublished")
+        self.state_filter.addItem("Опубликованы", "published")
+        filters.addWidget(self.state_filter, 1)
+        clip_layout.addLayout(filters)
+        self.clips = QComboBox()
+        self.clips.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.clips.setMinimumContentsLength(12)
+        clip_layout.addWidget(self.clips)
+        self.clip_info = muted_label("В библиотеке пока нет клипов.")
+        clip_layout.addWidget(self.clip_info)
+        clip_actions = QHBoxLayout()
+        self.path_button = button("Копировать путь к видео", self.copy_video_path, clip_actions)
+        self.folder_button = button("Открыть папку", self.open_clip_folder, clip_actions)
+        self.play_button = button("Смотреть клип", self.open_video, clip_actions)
+        clip_layout.addLayout(clip_actions)
+        layout.addWidget(clip_panel)
+
+        # The common layout remains usable at the application's minimum width.
+        details = self._details = QBoxLayout(QBoxLayout.Direction.TopToBottom)
+        details.setSpacing(14)
+        meta_panel, meta_layout = panel("Название и описание", body)
+        self.title = QLineEdit()
+        self.title.setMaxLength(100)
+        self.title.setPlaceholderText("Название ролика")
+        meta_layout.addWidget(QLabel("Название"))
+        title_row = QHBoxLayout()
+        title_row.addWidget(self.title, 1)
+        self.copy_title = button("Копировать", lambda: self.copy_text(self.title.text(), "Название"), title_row)
+        meta_layout.addLayout(title_row)
+        self.title_count = muted_label("0 / 100")
+        self.title_count.setAlignment(Qt.AlignmentFlag.AlignRight)
+        meta_layout.addWidget(self.title_count)
+        meta_layout.addWidget(QLabel("Описание и хештеги"))
+        self.description = QTextEdit()
+        self.description.setPlaceholderText("Описание ролика, ссылки и хештеги")
+        self.description.setMinimumHeight(108)
+        self.description.setMaximumHeight(155)
+        meta_layout.addWidget(self.description)
+        copy_row = QHBoxLayout()
+        self.copy_desc = button("Копировать описание", lambda: self.copy_text(self.description.toPlainText(), "Описание"), copy_row)
+        self.copy_tiktok = button("Подпись TikTok", lambda: self.copy_text(tiktok_caption(self.title.text(), self.description.toPlainText()), "Подпись TikTok"), copy_row)
+        meta_layout.addLayout(copy_row)
+        self.reset_metadata = button("Заполнить из клипа", self.metadata, meta_layout)
+        meta_layout.addStretch(1)
+        details.addWidget(meta_panel, 3)
+
+        cover_panel, cover_layout = panel("Готовая обложка", body)
+        self.preview = QLabel("Обложка не выбрана")
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setObjectName("PanelHint")
+        self.preview.setMinimumHeight(155)
+        self.preview.setMaximumHeight(155)
+        self.preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        cover_layout.addWidget(self.preview)
+        self.cover_name = muted_label("Необязательно. Выбери готовый PNG, JPG или WebP.")
+        cover_layout.addWidget(self.cover_name)
+        cover_buttons = QHBoxLayout()
+        self.pick_cover = button("Выбрать файл", self.pick, cover_buttons)
+        self.remove_cover = button("Убрать", self.clear_cover, cover_buttons)
+        cover_layout.addLayout(cover_buttons)
+        self.copy_cover = button("Копировать путь к обложке", self.copy_cover_path, cover_layout)
+        cover_layout.addWidget(muted_label("Обложка остаётся отдельным файлом: добавь её на площадке, если она поддерживает загрузку."))
+        cover_layout.addStretch(1)
+        details.addWidget(cover_panel, 2)
+        layout.addLayout(details)
+
+        export_panel, export_layout = panel("Экспорт", body)
+        export_layout.addWidget(muted_label("Выбери площадку — путь к видео скопируется автоматически. В окне загрузки вставь его через Ctrl+V."))
+        platforms = QHBoxLayout()
+        self.youtube_button = button("Открыть YouTube", lambda: self.browser_export("youtube"), platforms, True)
+        self.tiktok_button = button("Открыть TikTok", lambda: self.browser_export("tiktok"), platforms, True)
+        for b in (self.youtube_button, self.tiktok_button):
+            b.setMinimumHeight(46)
+        export_layout.addLayout(platforms)
+        self.status = QLabel("Выбери клип.")
+        self.status.setWordWrap(True)
+        self.status.setObjectName("PanelHint")
+        export_layout.addWidget(self.status)
+        self.mark_button = button("Отметить опубликованным", self.toggle_published, export_layout)
+        layout.addWidget(export_panel)
+
+        # Optional integration is deliberately secondary, not mixed with browser export.
+        self.api_toggle = QPushButton("Дополнительно · YouTube API")
+        self.api_toggle.setCheckable(True)
+        layout.addWidget(self.api_toggle)
+        self.api_panel, api_layout = panel("Загрузка через YouTube API", body)
+        api_layout.addWidget(muted_label("Не нужна для обычной публикации. Требуются OAuth Desktop client и зависимости publishing.txt. Обложка через API не загружается."))
+        button("Подключить YouTube API", self.auth, api_layout)
+        self.privacy = QComboBox()
+        for title, key in (("Приватное", "private"), ("По ссылке", "unlisted"), ("Публичное", "public")):
+            self.privacy.addItem(title, key)
+        api_layout.addWidget(self.privacy)
+        self.api_upload = button("Загрузить видео через API", self.upload, api_layout)
+        self.api_panel.hide()
+        self.api_toggle.toggled.connect(self.api_panel.setVisible)
+        layout.addWidget(self.api_panel)
+        layout.addStretch(1)
+
         self.clips.currentIndexChanged.connect(self.on_clip_changed)
-        layout.addStretch()
+        self.channel.currentIndexChanged.connect(self._apply_filters)
+        self.state_filter.currentIndexChanged.connect(self._apply_filters)
+        self.title.textChanged.connect(self._title_changed)
+        self.refresh()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_details"):
+            direction = (QBoxLayout.Direction.LeftToRight if self.width() >= 900
+                         else QBoxLayout.Direction.TopToBottom)
+            self._details.setDirection(direction)
+
+    def _title_changed(self):
+        self.title_count.setText(f"{len(self.title.text())} / 100")
+
+    def _store_draft(self):
+        if self._active_clip_id:
+            self._drafts[self._active_clip_id] = (self.title.text(), self.description.toPlainText(), self.image_path)
 
     def refresh(self):
-        current=self.clips.currentData()
+        current = self.channel.currentData()
+        self._clip_data = {c["id"]: c for c in self.service.list_clips()}
+        self.channel.blockSignals(True)
+        self.channel.clear()
+        self.channel.addItem("Все каналы", "")
+        channels = {}
+        for c in self._clip_data.values():
+            pid = c.get("streamer_profile_id") or ""
+            if pid:
+                channels[pid] = c.get("profile_name") or "Удалённый профиль"
+        for pid, name in sorted(channels.items(), key=lambda t: t[1].casefold()):
+            self.channel.addItem(name, pid)
+        self.channel.setCurrentIndex(max(0, self.channel.findData(current)))
+        self.channel.blockSignals(False)
+        self._apply_filters()
+
+    def _apply_filters(self):
+        current = self.clips.currentData()
+        channel = self.channel.currentData()
+        state = self.state_filter.currentData()
         self.clips.blockSignals(True)
-        try:
-            self.clips.clear()
-            for c in self.service.list_clips(): self.clips.addItem((f"[{c['profile_name']}] " if c.get('profile_name') else '')+c['title'],c['id'])
-            i=self.clips.findData(current)
-            if i>=0: self.clips.setCurrentIndex(i)
-        finally:
-            self.clips.blockSignals(False)
-        if current != self.clips.currentData(): self.on_clip_changed()
+        self.clips.clear()
+        for c in self._clip_data.values():
+            if channel and c.get("streamer_profile_id") != channel:
+                continue
+            if state == "published" and not c.get("published"):
+                continue
+            if state == "unpublished" and c.get("published"):
+                continue
+            label = (f"[{c['profile_name']}] " if c.get("profile_name") else "") + str(c["title"])
+            self.clips.addItem(label, c["id"])
+        i = self.clips.findData(current)
+        self.clips.setCurrentIndex(i if i >= 0 else (0 if self.clips.count() else -1))
+        self.clips.blockSignals(False)
+        self.on_clip_changed()
 
     def clip(self):
-        clip_id=self.clips.currentData()
-        return (self.service.get_clip(clip_id) or {}) if clip_id else {}
+        cid = self.clips.currentData()
+        return (self.service.get_clip(cid) or {}) if cid else {}
 
     def on_clip_changed(self):
-        self.metadata()
-        self.image_path=None; self.base_image_path=None; self.preview.clear(); self.preview.setText('Нет обложки')
-        if self.reference_time is not None: self.clear_reference()
-        self.status.setText('Выбери площадку для экспорта.' if self.clip() else 'В библиотеке пока нет клипов.')
+        cid = self.clips.currentData()
+        if cid != self._active_clip_id:
+            self._store_draft()
+            self._active_clip_id = cid
+            self.image_path = None
+            self.preview.clear()
+            self.preview.setText("Обложка не выбрана")
+            self.cover_name.setText("Необязательно. Выбери готовый PNG, JPG или WebP.")
+            if cid in self._drafts:
+                title, desc, cover = self._drafts[cid]
+                self.title.setText(title)
+                self.description.setPlainText(desc)
+                if cover:
+                    self.show_image(cover)
+            else:
+                self.metadata()
+            self.status.setText("Выбери площадку для экспорта." if cid else "Нет клипов по выбранным фильтрам.")
+        self._refresh_controls()
+
+    def _refresh_controls(self):
+        c = self.clip()
+        available = bool(c)
+        try:
+            self.video_path()
+            has_file = True
+        except (ValueError, OSError):
+            has_file = False
+        for b in (self.path_button, self.folder_button, self.play_button, self.youtube_button, self.tiktok_button, self.api_upload):
+            b.setEnabled(has_file)
+        for b in (self.title, self.description, self.copy_title, self.copy_desc, self.copy_tiktok, self.reset_metadata, self.pick_cover, self.mark_button):
+            b.setEnabled(available)
+        for b in (self.copy_cover, self.remove_cover):
+            b.setEnabled(available and bool(self.image_path))
+        if not available:
+            self.clip_info.setText("Нет клипов по выбранным фильтрам.")
+            return
+        data = self._clip_data.get(c["id"], {})
+        duration = round(float(c.get("duration") or 0))
+        state = "Опубликован" if c.get("published") else "Не опубликован"
+        path_text = "Файл готов" if has_file else "Файл не найден"
+        self.clip_info.setText(f"{data.get('profile_name') or 'Без профиля'} · {duration} сек. · {state} · {path_text}")
+        self.mark_button.setText("Снять отметку публикации" if c.get("published") else "Отметить опубликованным")
 
     def metadata(self):
-        c=self.clip()
-        self.title.setText(str(c.get('title') or '')[:100])
-        self.description.setPlainText(str(c.get('transcript') or '')[:4500]+'\n#shorts #gaming #twitch' if c else '')
+        c = self.clip()
+        self.title.setText(str(c.get("title") or "")[:100])
+        # Do not publish a full transcript by default: it is often noisy and
+        # can spoil the joke. The user can freely edit this draft.
+        self.description.setPlainText("#shorts #twitch" if c else "")
 
     def copy_text(self, value, label):
         if not value.strip():
-            self.status.setText(f'{label}: нечего копировать.')
+            self.status.setText(f"{label}: нечего копировать.")
             return
         QApplication.clipboard().setText(value)
-        self.status.setText(f'{label} скопировано. Вставь в нужное поле (Ctrl+V).')
+        self.status.setText(f"{label} скопировано. Вставь через Ctrl+V.")
 
     def video_path(self):
-        return existing_file(self.clip().get('file_path'))
+        return existing_file(self.clip().get("file_path"))
 
     def copy_video_path(self):
-        try: self.copy_text(str(self.video_path()),'Путь к видео')
-        except (ValueError,OSError) as exc: self.status.setText(str(exc))
+        try:
+            self.copy_text(str(self.video_path()), "Путь к видео")
+        except (ValueError, OSError) as exc:
+            self.status.setText(str(exc))
 
     def copy_cover_path(self):
-        try: self.copy_text(str(existing_file(self.image_path,label='Обложка')),'Путь к обложке')
-        except (ValueError,OSError) as exc: self.status.setText(str(exc))
+        try:
+            self.copy_text(str(existing_file(self.image_path, label="Обложка")), "Путь к обложке")
+        except (ValueError, OSError) as exc:
+            self.status.setText(str(exc))
+
+    def _open_local(self, directory=False):
+        try:
+            path = self.video_path()
+            if directory:
+                path = path.parent
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                self.status.setText(f"Не удалось открыть: {path}")
+        except (ValueError, OSError) as exc:
+            self.status.setText(str(exc))
 
     def open_clip_folder(self):
-        try:
-            path=self.video_path()
-            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent))):
-                self.status.setText(f'Не удалось открыть папку: {path.parent}')
-        except (ValueError,OSError) as exc: self.status.setText(str(exc))
+        self._open_local(True)
+
+    def open_video(self):
+        self._open_local()
 
     def browser_export(self, platform):
         try:
-            path=self.video_path()
+            path = self.video_path()
             QApplication.clipboard().setText(str(path))
-            opened=open_upload_page(platform)
-        except (ValueError,OSError) as exc:
-            self.status.setText(str(exc)); return
+            opened = open_upload_page(platform)
+        except (ValueError, OSError) as exc:
+            self.status.setText(str(exc))
+            return
         if not opened:
-            self.status.setText(f'Не удалось открыть браузер. Путь к видео скопирован. Открой вручную: {UPLOAD_URLS[platform]}')
+            self.status.setText(f"Не удалось открыть браузер. Путь к видео скопирован. Открой вручную: {UPLOAD_URLS[platform]}")
             return
-        steps=('Если открылся кабинет YouTube Studio, нажми «Создать → Добавить видео». ' if platform=='youtube' else '')
-        self.status.setText('Путь к видео скопирован. '+steps+'Нажми «Выбрать файл», вставь путь (Ctrl+V) и нажми Enter. Затем скопируй название и описание или подпись TikTok. Проверь аккаунт и подтверди публикацию на сайте.')
-    def run_task(self,fn,done):
-        if self.task and self.task.isRunning(): return
-        self.status.setText('Выполняется…'); self.task=Task(fn); self.task.done.connect(done); self.task.failed.connect(self.status.setText); self.task.start()
-    def auth(self):
-        p,_=QFileDialog.getOpenFileName(self,'OAuth Desktop client JSON','','JSON (*.json)')
-        if p: self.run_task(lambda: bool(youtube_credentials(p)),lambda _:self.status.setText('YouTube подключён'))
-    def show_image(self,p):
-        pix=QPixmap(str(p))
+        name = "YouTube" if platform == "youtube" else "TikTok"
+        self.status.setText(f"{name} открыт. Вставь путь к видео в окно выбора файла (Ctrl+V), затем перенеси название и описание. Проверь аккаунт и подтверди публикацию на сайте.")
+
+    def show_image(self, path):
+        # Scale the image during decode, avoid allocating enormous images.
+        reader = QImageReader(str(path))
+        size = reader.size()
+        if size.isValid():
+            size.scale(320, 145, Qt.AspectRatioMode.KeepAspectRatio)
+            reader.setScaledSize(size)
+        pix = QPixmap.fromImage(reader.read())
         if pix.isNull():
-            self.preview_status.setText('Не удалось открыть изображение.'); return
-        self.image_path=str(p)
-        self.preview.setPixmap(pix.scaled(650,520,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
-        self.preview_status.setText('Обложка готова')
+            self.status.setText("Не удалось открыть обложку. Выбери другой файл.")
+            return False
+        self.image_path = str(path)
+        self.preview.setPixmap(pix)
+        self.cover_name.setText(Path(path).name)
+        self.cover_name.setToolTip(str(path))
+        self._refresh_controls()
+        return True
+
     def pick(self):
-        p,_=QFileDialog.getOpenFileName(self,'Обложка','','Images (*.png *.jpg *.jpeg *.webp)')
-        if p: self.base_image_path=p; self.show_image(p)
-
-    def suggest_cover(self):
-        c=self.clip()
-        if not c:
-            self.preview_status.setText("Сначала выбери клип.")
+        if not self.clip():
             return
-        try: f=json.loads(c.get("features_json") or "{}")
-        except (ValueError,TypeError): f={}
-        prompt=f.get("cover_prompt")
-        if prompt:
-            self.prompt.setPlainText(prompt)
-        else:
-            self.prompt.setPlainText("Игровая сцена из выбранного кадра, выразительная реакция героя и яркий контраст. "+str(c.get("title",""))[:84])
-        self.caption.setText(str(c.get("title",""))[:48])
-        self.ref_mode.setCurrentIndex(self.ref_mode.findData("smart"))
-        self.preview_status.setText("Идея и надпись готовы. При желании уточни промпт.")
-
-    def prompt_changed(self):
-        self.english_prompt.clear()
-        if self.auto_caption and self.caption.text()==self.auto_caption:
-            self.caption.clear()
-        self.auto_caption=""
-
-    def reference_mode_changed(self):
-        mode=self.ref_mode.currentData()
-        self.denoise.setEnabled(mode in ('smart','random') or (mode=='manual' and bool(self.reference)))
-        if mode=='smart': self.ref_label.setText('Лучший доступный кадр по AI/детализации')
-        elif mode=='random': self.ref_label.setText('Новый случайный кадр при каждой генерации')
-        elif mode=='none': self.ref_label.setText('Генерация только по тексту')
-        else: self.ref_label.setText('Выбери картинку или кадр вручную')
-
-    def pick_reference(self):
-        path,_=QFileDialog.getOpenFileName(self,'Картинка аватара или композиции','','Images (*.png *.jpg *.jpeg *.webp)')
+        path, _ = QFileDialog.getOpenFileName(self, "Выбрать готовую обложку", "", "Изображения (*.png *.jpg *.jpeg *.webp)")
         if path:
-            self.ref_mode.setCurrentIndex(self.ref_mode.findData("manual"))
-            self.reference=path; self.reference_time=None
-            self.ref_label.setText('Картинка: '+Path(path).name); self.denoise.setEnabled(True)
+            self.show_image(path)
 
-    def pick_frame(self):
-        try: path=self.video_path()
-        except (ValueError,OSError) as exc: self.preview_status.setText(str(exc)); return
-        duration=float(self.clip().get('duration') or 0)
-        if duration<=0: self.preview_status.setText('Неизвестна длительность клипа.'); return
-        value,ok=QInputDialog.getDouble(self,'Кадр из клипа','Время кадра от начала клипа, сек.',duration/2,0,max(0,duration-.1),1)
-        if ok:
-            self.ref_mode.setCurrentIndex(self.ref_mode.findData("manual"))
-            self.reference=str(path); self.reference_time=value
-            self.ref_label.setText(f'Кадр клипа: {value:.1f} сек.'); self.denoise.setEnabled(True)
+    def clear_cover(self):
+        self.image_path = None
+        self.preview.clear()
+        self.preview.setText("Обложка не выбрана")
+        self.cover_name.setText("Необязательно. Выбери готовый PNG, JPG или WebP.")
+        self.cover_name.setToolTip("")
+        self._refresh_controls()
 
-    def clear_reference(self):
-        self.reference=None; self.reference_time=None
-        self.reference_mode_changed()
+    def toggle_published(self):
+        c = self.clip()
+        if not c:
+            return
+        published = not bool(c.get("published"))
+        self.service.set_published(c["id"], published)
+        self.refresh()
+        self.publication_changed.emit()
+        self.status.setText("Отметка публикации сохранена." if published else "Отметка публикации снята.")
 
-    def pick_logo(self,index):
-        path,_=QFileDialog.getOpenFileName(self,'Логотип (желательно PNG с прозрачным фоном)','','Images (*.png *.jpg *.jpeg *.webp)')
-        if path:
-            self.logos[index]=path; self.logo_buttons[index].setText(Path(path).name)
+    def run_task(self, fn, done):
+        if self.task and self.task.isRunning():
+            return
+        self.status.setText("Выполняется…")
+        self.task = Task(fn)
+        self.task.done.connect(done)
+        self.task.failed.connect(self.status.setText)
+        self.task.start()
 
-    def clear_logos(self):
-        self.logos=[None,None]
-        for b,label in zip(self.logo_buttons,('Логотип слева','Логотип справа')): b.setText(label)
-
-    def preview_running(self):
-        return bool(self.preview_task and self.preview_task.isRunning())
-
-    @Slot(str,int)
-    def preview_update(self,message,percent):
-        self.preview_status.setText(message)
-        if percent<0:
-            self.preview_progress.setRange(0,0)
-        else:
-            self.preview_progress.setRange(0,100); self.preview_progress.setValue(percent)
-
-    def cancel_preview(self):
-        if self.preview_running():
-            self.preview_task.cancel()
-            self.cancel_button.setEnabled(False)
-            self.preview_status.setText('Останавливаю генератор…')
-
-    @Slot()
-    def preview_finished(self):
-        self.generate_button.setEnabled(True); self.cancel_button.setEnabled(False)
-        self.prompt.setEnabled(True); self.english_prompt.setEnabled(True)
-        self.preview_progress.hide()
-        if self.preview_task:
-            self.preview_task.deleteLater()
-            self.preview_task=None
-
-    @Slot(str)
-    def preview_translated(self,english):
-        self.english_prompt.setPlainText(english)
-
-    @Slot(object)
-    def preview_done(self,result):
-        raw=result["path"]; path=raw; warning=""
-        if result["caption"] or any(result["logos"]):
-            try:
-                output=Path(raw).with_name(Path(raw).stem+"_cover.png")
-                path=compose_cover(raw,output,result["caption"],result["position"],result["logos"])
-            except (OSError,ValueError) as exc:
-                warning=f'Картинка сохранена, не удалось наложить слои: {exc}'
-        if self.clips.currentData()!=self.preview_clip_id:
-            self.preview_status.setText(warning or f'Обложка сохранена: {path}'); return
-        self.base_image_path=raw
-        self.show_image(path)
-        if warning: self.preview_status.setText(warning)
-
-    @Slot(str)
-    def preview_error(self,message):
-        self.preview_status.setText(message)
-
-    def generate(self):
-        if self.preview_running(): return
-        custom_root = self.config.get('preview_custom_root', '') if self.config else ''
-        backend = self.config.get('preview_backend', 'auto') if self.config else 'auto'
-        if self.config and not custom_root and not self.config.get('preview_supported', True):
-            self.preview_status.setText('Локальный генератор не рекомендован: нужна NVIDIA от 6 ГиБ, RAM от 16 ГиБ и актуальный драйвер. Для AMD/Intel укажи совместимую сборку ComfyUI в настройках или загрузи готовую обложку.'); return
-        if self.queue_busy():
-            self.preview_status.setText('Сначала останови очередь нарезки или дождись её окончания, чтобы освободить GPU.'); return
-        prompt=self.prompt.toPlainText().strip()
-        scene, extracted=split_scene_and_caption(prompt)
-        override=self.english_prompt.toPlainText().strip()
-        if override: scene=override
-        if not scene: self.preview_status.setText('Введи промпт.'); return
-        if len(scene)>1500: self.preview_status.setText('Сократи промпт до 1500 символов.'); return
-        caption=self.caption.text().strip() or extracted
-        if len(caption)>120: self.preview_status.setText('Сократи надпись до 120 символов.'); return
-        if extracted and not self.caption.text().strip():
-            self.caption.setText(extracted); self.auto_caption=extracted
-        model=self.model.currentData()
-        if not custom_root and self.config and not self.config.get('preview_disk_ready', True) and installation_needed(model=model):
-            self.preview_status.setText('Для установки генератора может потребоваться 24 ГиБ. Освободи место и повтори проверку ПК в настройках.'); return
-        downloads=[]
-        if not custom_root and installation_needed(model=model): downloads.append('ComfyUI/выбранная модель (до ~9 ГБ)')
-        if needs_translation(scene) and not translator_ready(): downloads.append('локальный переводчик (~85 МБ)')
-        refine=not override and bool(self.config and self.config.get("analysis_mode","smart")!="fast")
-        if refine and not (Path(DATA_DIR).parent/"models"/"ollama"/"manifests").exists():
-            downloads.append("Ollama + Qwen для понимания промпта (несколько ГБ)")
-        if downloads:
-            answer=QMessageBox.question(self,'Загрузка компонентов','Скачать: '+', '.join(downloads)+'? Уже установленные компоненты не скачиваются повторно.')
-            if answer!=QMessageBox.StandardButton.Yes: return
-        if self.queue_busy():
-            self.preview_status.setText('Очередь уже запущена. Дождись её завершения.'); return
-        from uuid import uuid4
-        p=DATA_DIR/'output'/('preview_'+uuid4().hex+'.png')
-        self.preview_clip_id=self.clips.currentData()
-        reference, timestamp = self.reference, self.reference_time
-        mode=self.ref_mode.currentData()
-        if mode=='none': reference, timestamp=None,None
-        elif mode in ('smart','random'):
-            try:
-                reference=str(self.video_path()); duration=float(self.clip().get('duration') or 0)
-                if duration<=0: raise ValueError('Неизвестна длительность клипа.')
-                timestamp=random.uniform(duration*.1,duration*.9)
-                if mode=='smart':
-                    try: features=json.loads(self.clip().get("features_json") or "{}")
-                    except (ValueError,TypeError): features={}
-                    timestamp=features.get("cover_time")
-                    self.ref_label.setText("Подбор кадра при генерации" if timestamp is None else f"AI выбрала кадр: {timestamp:.1f} сек.")
-                else: self.ref_label.setText(f'Случайный кадр: {timestamp:.1f} сек.')
-            except (ValueError,OSError) as exc:
-                self.preview_status.setText(str(exc)+' Выбери клип или режим без референса.'); return
-        options={"backend":backend,"custom_root":custom_root,"style":self.style.currentData(),"quality":self.quality.currentData(),"model":model,
-                 "reference":reference,"timestamp":timestamp,"denoise":self.denoise.value()/100,
-                 "smart_reference":mode=="smart" and timestamp is None,"duration":float(self.clip().get("duration") or 0),
-                 "refine_prompt":refine,"vision_model":self.config.get("vision_model","qwen2.5vl:3b") if self.config else "qwen2.5vl:3b",
-                 "transcript":str(self.clip().get("transcript") or ""),
-                 "caption":caption,"position":self.caption_position.currentData(),"logos":tuple(self.logos)}
-        self.preview_task=PreviewTask(scene,self.ratio.currentData(),p,options,self)
-        self.preview_task.progress.connect(self.preview_update)
-        self.preview_task.translated.connect(self.preview_translated)
-        self.preview_task.done.connect(self.preview_done)
-        self.preview_task.failed.connect(self.preview_error)
-        self.preview_task.finished.connect(self.preview_finished)
-        self.generate_button.setEnabled(False); self.cancel_button.setEnabled(True)
-        self.prompt.setEnabled(False); self.english_prompt.setEnabled(False)
-        self.preview_progress.show(); self.preview_update('Подготовка генератора…',-1)
-        self.preview_task.start()
-
-    def save_image(self):
-        if not self.base_image_path and not self.image_path: return
-        p,_=QFileDialog.getSaveFileName(self,'Сохранить обложку','preview.png','PNG (*.png)')
-        if not p:return
-        try:
-            self.show_image(compose_cover(self.base_image_path or self.image_path,p,self.caption.text(),self.caption_position.currentData(),tuple(self.logos)))
-        except (OSError,ValueError) as exc:
-            self.preview_status.setText(str(exc))
+    def auth(self):
+        p, _ = QFileDialog.getOpenFileName(self, "OAuth Desktop client JSON", "", "JSON (*.json)")
+        if p:
+            self.run_task(lambda: bool(youtube_credentials(p)), lambda _: self.status.setText("YouTube подключён."))
 
     def upload(self):
-        c=self.clip(); path=Path(c.get('file_path','')); title=self.title.text().strip(); desc=self.description.toPlainText(); privacy=self.privacy.currentText()
-        if not path.is_file() or not title: self.status.setText('Выбери клип и название.'); return
-        if QMessageBox.question(self,'YouTube',f'Загрузить {title} ({privacy})?')!=QMessageBox.StandardButton.Yes:return
+        c = self.clip()
+        title = self.title.text().strip()
+        desc = self.description.toPlainText()
+        privacy = self.privacy.currentData()
+        try:
+            path = self.video_path()
+        except (ValueError, OSError) as exc:
+            self.status.setText(str(exc))
+            return
+        if not title:
+            self.status.setText("Введи название ролика.")
+            return
+        if QMessageBox.question(self, "YouTube", f"Загрузить {title} ({self.privacy.currentText()})?") != QMessageBox.StandardButton.Yes:
+            return
+
         def done(vid):
-            self.status.setText('Загружено: https://youtu.be/'+vid)
-            self.service.set_published(c['id'],True)
-            with (DATA_DIR/'publication_history.jsonl').open('a',encoding='utf-8') as f: f.write(json.dumps({'clip_id':c['id'],'video_id':vid,'date':datetime.now().isoformat()},ensure_ascii=False)+'\n')
-        self.run_task(lambda:upload_youtube(path,title,desc,privacy),done)
+            self.service.set_published(c["id"], True)
+            self.refresh()
+            self.publication_changed.emit()
+            self.status.setText("Загружено: https://youtu.be/" + str(vid))
+            try:
+                with (DATA_DIR / "publication_history.jsonl").open("a", encoding="utf-8") as f:
+                    f.write(json.dumps({"clip_id": c["id"], "video_id": vid, "date": datetime.now().isoformat()}, ensure_ascii=False) + "\n")
+            except OSError:
+                self.status.setText("Видео загружено, но не удалось записать историю: https://youtu.be/" + str(vid))
+
+        self.run_task(lambda: upload_youtube(path, title, desc, privacy), done)

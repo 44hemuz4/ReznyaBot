@@ -12,6 +12,3 @@ faster-whisper==1.2.1
 
 # Direct PCM ingestion into Faster-Whisper
 numpy>=1.26,<3
-
-# Local CPU translation for preview prompts
-sentencepiece==0.2.3

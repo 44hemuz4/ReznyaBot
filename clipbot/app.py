@@ -13,7 +13,7 @@ from . import APP_NAME
 from .config import ConfigStore
 from .database import Database
 from .logging_setup import configure_logging
-from .paths import ensure_directories
+from .paths import ensure_directories, PROJECT_ROOT
 from .ui.main_window import MainWindow
 from .ui.branding import ICON_PATH
 from .windows_shell import register_app_identity, install_shortcut
@@ -54,6 +54,16 @@ def main() -> int:
         if recovered:
             logger.warning("Recovered %s interrupted job(s) into the queue", recovered)
         config = ConfigStore()
+        from .services.retired_components import retire_preview_components, RetirementResult
+        retired = RetirementResult()
+        try:
+            protected = [r["file_path"] for r in database.fetch_all("SELECT file_path FROM clips")]
+            protected += [r["source_path"] for r in database.fetch_all("SELECT source_path FROM jobs WHERE source_path IS NOT NULL")]
+            protected += [r["source_url"] for r in database.fetch_all("SELECT source_url FROM jobs WHERE source='local'")]
+            retired = retire_preview_components(PROJECT_ROOT, config, protected)
+        except Exception:
+            logger.exception("Автоочистка отложена; запуск продолжается.")
+            retired.skipped.append("Автоочистка отложена.")
         register_app_identity()
         app = QApplication(sys.argv[:1])
         _install_russian_qt(app)
@@ -69,7 +79,6 @@ def main() -> int:
             apply_profile(config, profile)
             QMessageBox.information(None, "Подбор моделей", profile["hardware_summary"] +
                 "\n\nWhisper: " + profile["whisper_model_default"] + " (авто CUDA / CPU)" +
-                "\nГенератор: " + ("SDXL" if profile["preview_supported"] else "не рекомендован для этого ПК") +
                 "\nМодели скачиваются только при использовании. Профиль можно обновить в настройках.")
         if not config.get("analysis_profile_version"):
             from .hardware_profile import detect_profile
@@ -78,6 +87,11 @@ def main() -> int:
             config.save()
         window = MainWindow(database, config, diagnostics_mode=args.diagnostics)
         window.show()
+        if retired.removed:
+            message = f"Очистка обновления: освобождено {retired.freed_bytes / 1024**3:.2f} ГБ."
+            if retired.skipped:
+                message += " Некоторые защищённые или занятые файлы оставлены (подробности в журнале)."
+            window.statusBar().showMessage(message, 20000)
         install_shortcut()
         logger.info("РезняБот запущен")
         return app.exec()

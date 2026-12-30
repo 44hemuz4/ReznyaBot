@@ -131,8 +131,7 @@ def semantic_prompt(c, segments, times, duration, max_window, profile="", moment
 и не менее 8 секунд. Таймкоды абсолютные, не относительные.
 Верни только JSON: score (0-100), start, end, title (короткий русский заголовок),
 reason (почему интересно или нет), category (funny/epic/emotional/other/boring),
-visual (0-100, насколько подтверждено кадрами), query_match (0-100, насколько событие действительно соответствует запросу; 0 если не доказано), audience (0-100, редакционная оценка понятности, зацепки и развязки, не прогноз просмотров), cover_prompt (английское описание
-одной визуальной сцены для обложки, без текста), cover_time (один из показанных таймкодов).
+visual (0-100, насколько подтверждено кадрами), query_match (0-100, насколько событие действительно соответствует запросу; 0 если не доказано), audience (0-100, редакционная оценка понятности, зацепки и развязки, не прогноз просмотров).
 Приоритет редактора: {moment_type}. Заметки о стримере (контекст, не факт события): {profile[:1000]}
 Аудиосигналы (не доказательство события): смех {c.features.get("laugh_signal",0):.2f}, крик {c.features.get("shout_signal",0):.2f}, модель {c.features.get("audio_model","нет")}.
 Игровой контекст: {game_profile}
@@ -164,10 +163,7 @@ def apply_semantic(c,data,segments,duration,max_window,times):
     cat=str(data.get("category","other")).lower()
     c.features.update(semantic_score=score/100,semantic_visual=_clip(number("visual",0)/100),
         category=cat if cat in {"funny","epic","emotional","other","boring"} else "other",
-        reason=str(data.get("reason",""))[:300], ai_title=str(data.get("title",""))[:84],
-        cover_prompt=str(data.get("cover_prompt",""))[:600], semantic_available=1)
-    stamp=min(times,key=lambda t:abs(t-number("cover_time",times[1])))
-    c.features["cover_time"]=max(0,min(c.end_sec-c.start_sec-.1,stamp-c.start_sec))
+        reason=str(data.get("reason",""))[:300], ai_title=str(data.get("title",""))[:84], semantic_available=1)
     c.score=round(.35*c.score+.65*score,2)
     c.features["base_score"]=c.score/100
     c.features["query_match"]=_clip(number("query_match",0)/100)

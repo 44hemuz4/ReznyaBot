@@ -756,9 +756,6 @@ class ClipProcessingWorker(QThread):
                     try:
                         self._remove_pauses(ffmpeg,render_target,output_path,clip_duration,cuts,info.get("has_audio",True))
                         clip_duration-=sum(b-a for a,b in cuts)
-                        if "cover_time" in candidate.features:
-                            t=candidate.features["cover_time"]
-                            candidate.features["cover_time"]=max(0,t-sum(max(0,min(t,b)-a) for a,b in cuts))
                     finally:
                         render_target.unlink(missing_ok=True)
                 clip_record = {

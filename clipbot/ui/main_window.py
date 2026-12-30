@@ -184,7 +184,7 @@ class MainWindow(QMainWindow):
         self.new_task = NewTaskPage(self.job_service, config)
         self.queue = QueuePage(self.job_service)
         self.clips = ClipsPage(self.clip_service,config)
-        self.publishing = PublishingPage(self.clip_service, lambda: self.run_queue_requested or bool(self.worker and self.worker.isRunning()), config=config)
+        self.publishing = PublishingPage(self.clip_service, config=config)
         self.library = LibraryPage(config, self.library_service)
         self.streamers = StreamersPage(database,config)
         self.learning = LearningPage(database)
@@ -242,11 +242,12 @@ class MainWindow(QMainWindow):
         self._monitor_timer.setInterval(5000)
         self._monitor_timer.timeout.connect(self._monitor_work)
         self._monitor_timer.start()
-        self.settings.busy_check=lambda: bool(self.worker and self.worker.isRunning()) or self.publishing.preview_running()
+        self.settings.busy_check=lambda: bool(self.worker and self.worker.isRunning())
         self.settings.notifications_changed.connect(self.notifier.sync_enabled)
         self.settings.notification_test_requested.connect(self._test_notification)
 
         self.clips.feedback_saved.connect(self.learning.refresh)
+        self.publishing.publication_changed.connect(self.clips.refresh)
         self.library.cleanup_requested.connect(self._cleanup_library)
 
         self._sync_theme_button()
@@ -322,7 +323,7 @@ class MainWindow(QMainWindow):
             self._game_wait=True
             self._game_paused_job=self.worker.job_id
             self._pause_current_job(automatic=True)
-        if self._game_wait and not game and not active and not self.publishing.preview_running():
+        if self._game_wait and not game and not active:
             self._game_wait=False
             paused=self._game_paused_job; self._game_paused_job=None
             if paused: self.job_service.resume_paused(paused)
@@ -366,9 +367,6 @@ class MainWindow(QMainWindow):
     def _start_queue(self) -> None:
         if self._game_running():
             self._game_wait=True; self.statusBar().showMessage("Игровой режим: очередь продолжится после выхода из игры.")
-            return
-        if self.publishing.preview_running():
-            self.statusBar().showMessage("Сначала дождись завершения генерации превью или останови её", 6000)
             return
         if self.worker and self.worker.isRunning():
             self.statusBar().showMessage("Обработка уже запущена", 4000)
@@ -471,12 +469,12 @@ class MainWindow(QMainWindow):
 
     def _cleanup_busy(self) -> bool:
         return bool(self.run_queue_requested or (self.worker and self.worker.isRunning())
-                    or self.publishing.preview_running()
+
                     or (self.publishing.task and self.publishing.task.isRunning()))
 
     def _cleanup_library(self, keep_liked: bool) -> None:
         if self._cleanup_busy():
-            QMessageBox.information(self, "Очистка недоступна", "Сначала дождись завершения очереди и генератора превью или останови их.")
+            QMessageBox.information(self, "Очистка недоступна", "Сначала дождись завершения очереди и публикации или останови очередь.")
             return
         service = CleanupService(self.database, self.config.path_value("output_dir"), self.config.path_value("temp_dir"))
         try:
@@ -556,12 +554,6 @@ class MainWindow(QMainWindow):
             return
         if self.updates.task and self.updates.task.isRunning():
             QMessageBox.information(self, "Обновления", "Дождись завершения проверки или загрузки.")
-            event.ignore()
-            return
-        if self.publishing.preview_running():
-            if QMessageBox.question(self, "Генератор работает", "Остановить генерацию превью? Скачанные компоненты будут сохранены.") == QMessageBox.StandardButton.Yes:
-                self.publishing.cancel_preview()
-                self.statusBar().showMessage("Останавливаю генератор. Закрой окно после завершения.", 6000)
             event.ignore()
             return
         if self.publishing.task and self.publishing.task.isRunning():

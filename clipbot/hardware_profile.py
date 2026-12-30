@@ -13,10 +13,7 @@ def choose_profile(ram, cores, disk, vram=0, driver=0):
         speech = 'medium'
     if ram >= 48 and cores >= 12 and disk >= 15:
         speech = 'large-v3-turbo'
-    preview = vram >= 6 and ram >= 16 and driver >= 580
-    return dict(whisper_model_default=speech, preview_supported=preview,
-                preview_quality='high' if vram >= 12 and ram >= 24 else 'standard',
-                preview_model='base', preview_disk_ready=disk >= 24,
+    return dict(whisper_model_default=speech,
                 analysis_mode='smart' if ram>=16 and disk>=8 and (vram>=4 or ram>=24) else 'fast',
                 vision_model='qwen2.5vl:7b' if vram>=12 and ram>=24 else 'qwen2.5vl:3b',
                 whisper_threads=max(1,min(10,cores-2)))

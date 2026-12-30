@@ -1,4 +1,6 @@
 # Handoff — 0.3.3
+
+> Актуализация v0.4.3: превьюмейкер удалён. Описания его компонентов ниже относятся к прежним версиям; текущий порядок публикации — в PUBLISHING_SETUP.md.
 Windows 11; RTX 5060 8GB + i7-14700KF + RAM 32GB. PySide6 desktop, START.bat, GitHub 44hemuz4/ReznyaBot. No chat analysis or paid APIs; no video editor.
 VOD/local file → Whisper word timings → audio/visual proposals → local Ollama Qwen2.5-VL 3B (7B for high VRAM), JSON rating/bounds/title/cover → personal logistic model trained from ratings, group holdout by VOD → ASS & FFmpeg NVENC/CPU → rated feed → ComfyUI SDXL/Juggernaut, smart frame/refined prompt → browser export.
 New modules: processing/{visual,smart_candidates,local_ai,subtitles}.py; services/learning.py. DB schema 4; migrations additive, ratings/source_group retained. Config: analysis_mode, vision_model, subtitles, personal_ranking, encoding_backend. Caches per job; no cloud inference. Manual timecodes/profile notes supported. First use may install Ollama and download models. On errors see logs/ollama.log and clipbot.log.

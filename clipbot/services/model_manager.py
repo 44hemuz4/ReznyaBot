@@ -1,7 +1,7 @@
 """Manage only explicitly owned local model cache trees."""
 from pathlib import Path
 import shutil
-GROUPS={"whisper":"Whisper · речь","yamnet":"YAMNet · смех и крики","ollama":"Qwen · Ollama","preview_translation":"Переводчик превью","preview_runtime":"ComfyUI · встроенный генератор и модели"}
+GROUPS={"whisper":"Whisper · речь","yamnet":"YAMNet · смех и крики","ollama":"Qwen · Ollama"}
 def _owned(root,key):
     if key not in GROUPS: raise ValueError("Неизвестный кеш")
     root=Path(root).resolve()

@@ -88,15 +88,3 @@ def frame_jpeg(ffmpeg, source, second, check, width=640):
 
 def sample_times(start, end):
     return [round(start + (end-start)*x, 2) for x in (.18,.5,.82)]
-
-
-def best_reference(ffmpeg, source, duration, check):
-    """Choose a detailed, non-dark, non-cut frame instead of a random one."""
-    rows, interval = scan_visual(ffmpeg, source, check, interval=max(1, int(duration/16)))
-    if not rows:
-        raise RuntimeError("Нет кадров для обложки")
-    eligible = [(i, r) for i,r in enumerate(rows) if .06 < r[2] < .94 and i*interval < duration]
-    if not eligible:
-        return min(duration/2, max(0,duration-.1))
-    i,_ = max(eligible, key=lambda pair: pair[1][1] - .15*pair[1][0])
-    return min(i*interval + interval/2, max(0,duration-.1))

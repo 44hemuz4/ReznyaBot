@@ -46,7 +46,7 @@ class LogDock(QDockWidget):
         self.source = QComboBox()
         for label, file in [
             ("Приложение", "clipbot.log"), ("Запуск и обновления", "launcher.log"),
-            ("Нейросеть анализа", "ollama.log"), ("Генератор превью", "preview_runtime.log"),
+            ("Нейросеть анализа", "ollama.log"),
             ("Ярлык Windows", "shortcut.log"),
         ]:
             self.source.addItem(label, file)

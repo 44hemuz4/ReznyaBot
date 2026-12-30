@@ -13,7 +13,7 @@ from clipbot.services.learning import build,predictor,train_if_needed,vector
 from clipbot.processing.smart_candidates import proposals,pool_candidates,select,apply_semantic,parse_hint_times,forced_candidates,analyze_pool
 from clipbot.processing.candidate_finder import ClipCandidate
 from clipbot.processing.subtitles import write_ass
-from clipbot.processing.visual import scan_visual,best_reference,frame_jpeg
+from clipbot.processing.visual import scan_visual,frame_jpeg
 from clipbot.processing.vertical_layout import build_vertical_filter
 
 
@@ -28,9 +28,9 @@ class SmartTests(unittest.TestCase):
     def test_semantic_boundaries_and_cover_relative(self):
         c=ClipCandidate(10,40,75,"",{})
         segments=[dict(start=12,end=16,text="Начало"),dict(start=27,end=30,text="Ура!")]
-        apply_semantic(c,dict(score=90,start=12,end=31,category="epic",visual=80,cover_time=28,title="Победа"),segments,100,30,[15,22,28])
+        apply_semantic(c,dict(score=90,start=12,end=31,category="epic",visual=80,title="Победа"),segments,100,30,[15,22,28])
         self.assertEqual((c.start_sec,c.end_sec),(12,31))
-        self.assertEqual(c.features["cover_time"],16)
+        self.assertNotIn("cover_time",c.features)
         self.assertIn("Ура",c.transcript)
         self.assertEqual(c.features["category"],"epic")
         apply_semantic(c,dict(score=60,start=-100,end=200),segments,100,30,[15,22,28])
@@ -133,7 +133,6 @@ class SubtitleTests(unittest.TestCase):
             rows,interval=scan_visual(ffmpeg,video,lambda:None,interval=1)
             self.assertEqual(len(rows),4)
             self.assertGreater(max(row[0] for row in rows),0)
-            self.assertTrue(0<=best_reference(ffmpeg,video,4,lambda:None)<4)
             self.assertTrue(frame_jpeg(ffmpeg,video,1,lambda:None).startswith("/9j/"))
             write_ass(ass,[dict(words=[dict(start=0,end=2,word="ПРИВЕТ")])],0,4,180,320,"pop",30)
             graph=build_vertical_filter(180,320,"panel",[0,62,33,38],30)
