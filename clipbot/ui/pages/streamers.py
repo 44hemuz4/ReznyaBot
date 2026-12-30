@@ -1,92 +1,189 @@
 from __future__ import annotations
 
-from datetime import datetime
-import sqlite3
-from uuid import uuid4
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
+    QInputDialog, QLineEdit, QMessageBox, QPushButton, QScrollArea,
+    QSpinBox, QTextEdit, QVBoxLayout, QWidget,
+)
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
-
-from ...database import Database
-from .common import page_heading, panel
+from ...services.channel_profiles import ChannelProfileService, defaults, profile_settings, template
+from ...processing.highlights import GAME_PROFILES
+from ..vertical_settings import VerticalSettings
+from .common import page_heading, panel, muted_label
 
 
 class StreamersPage(QWidget):
-    def __init__(self, database: Database) -> None:
+    """Reusable per-channel presets, including independently calibrated crops."""
+    profile_selected = Signal(str)
+
+    def __init__(self, database, config):
         super().__init__()
-        self.database = database
-        root = QVBoxLayout(self)
-        root.setContentsMargins(26, 22, 26, 24)
-        root.addLayout(page_heading("Стримеры", "Локальные профили и заметки о характере контента."))
-        card, layout = panel(parent=self)
-        controls = QHBoxLayout()
-        add_button = QPushButton("＋  Добавить профиль")
-        add_button.setObjectName("PrimaryButton")
-        delete_button = QPushButton("Удалить выбранный")
-        controls.addWidget(add_button)
-        controls.addStretch(1)
-        controls.addWidget(delete_button)
-        layout.addLayout(controls)
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Имя профиля", "Заметки", "Создан"])
-        self.table.setColumnWidth(0, 220)
-        self.table.setColumnWidth(1, 520)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        layout.addWidget(self.table)
-        root.addWidget(card, 1)
-        add_button.clicked.connect(self._add_profile)
-        delete_button.clicked.connect(self._delete_profile)
+        self.config=config
+        self.service=ChannelProfileService(database)
+        self._loaded_id=""
+        self._saved_state=None
+        root=QVBoxLayout(self)
+        root.setContentsMargins(0,0,0,0)
+        scroll=QScrollArea(self); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content=QWidget(); scroll.setWidget(content); root.addWidget(scroll)
+        layout=QVBoxLayout(content); layout.setContentsMargins(26,22,26,24); layout.setSpacing(14)
+        layout.addLayout(page_heading("Профили каналов","Настрой каждый канал один раз. Выбранные настройки сохраняются в новой задаче."))
+        pick,pick_layout=panel("Выбор профиля",self)
+        self.selector=QComboBox()
+        pick_layout.addWidget(self.selector)
+        commands=QHBoxLayout()
+        for label,kind in [("Новый профиль","custom"),("＋ Игровой","gaming"),("＋ IRL","irl")]:
+            button=QPushButton(label)
+            button.clicked.connect(lambda checked=False,k=kind:self._create(k))
+            commands.addWidget(button)
+        pick_layout.addLayout(commands)
+        manage=QHBoxLayout()
+        self.use_button=QPushButton("Использовать в новой задаче"); self.use_button.setObjectName("PrimaryButton")
+        self.save_button=QPushButton("Сохранить профиль")
+        self.delete_button=QPushButton("Удалить профиль")
+        for button in (self.use_button,self.save_button,self.delete_button): manage.addWidget(button)
+        pick_layout.addLayout(manage)
+        self.status=muted_label("Создай профиль «Игровой» и «IRL» или настрой свой.")
+        self.status.setWordWrap(True); pick_layout.addWidget(self.status)
+        layout.addWidget(pick)
+
+        self.editor=QWidget()
+        edit_layout=QVBoxLayout(self.editor); edit_layout.setContentsMargins(0,0,0,0); edit_layout.setSpacing(14)
+        general,general_layout=panel("Канал и настройки нарезки",self)
+        form=QFormLayout()
+        self.name=QLineEdit(); self.name.setMaxLength(80); form.addRow("Название канала",self.name)
+        self.notes=QTextEdit(); self.notes.setMaximumHeight(90); self.notes.setPlaceholderText("Тематика, особенности юмора, имена участников…")
+        form.addRow("Контекст для AI",self.notes)
+        self.clip_count=QSpinBox(); self.clip_count.setRange(1,30); form.addRow("Количество клипов",self.clip_count)
+        self.choices={}
+        def combo(key,label,items):
+            widget=QComboBox()
+            for title,value in items: widget.addItem(title,value)
+            self.choices[key]=widget; form.addRow(label,widget)
+        combo("clip_duration","Максимальная длительность",[(f"{x} сек.",x) for x in (30,45,60,90,180)])
+        combo("aspect_ratio","Формат",[(x,x) for x in ("9:16","16:9","1:1")])
+        combo("quality","Качество",[("Авто · до 1080p","source_1080"),("720p","720p"),("1080p","1080p")])
+        combo("whisper_model","Распознавание речи",[(x,x) for x in ("base","small","medium","large-v3-turbo","large-v3")])
+        combo("moment_type","Приоритет моментов",[("Все интересные","all"),("Смешные","funny"),("Эпичные игровые","epic"),("Эмоциональные","emotional"),("Необычные","other")])
+        combo("game_profile","Тип игры / контента",[(label,key) for key,(label,_) in GAME_PROFILES.items()])
+        combo("analysis_mode","Режим анализа",[("Быстрый","fast"),("Умный","smart"),("Глубокий","deep")])
+        combo("vision_model","Локальная AI-модель",[("Qwen2.5-VL 3B","qwen2.5vl:3b"),("Qwen2.5-VL 7B","qwen2.5vl:7b")])
+        combo("subtitles","Стиль субтитров",[("Белый / жёлтый","pop"),("Бирюзовый","turquoise"),("Минимализм","minimal"),("Без субтитров","off")])
+        self.checks={}
+        for key,label in (("trim_pauses","Убирать длинные тихие паузы"),("keep_source","Сохранять полный исходник"),("personal_ranking","Учитывать персональные оценки"),("yamnet_enabled","YAMNet · смех и крики")):
+            check=QCheckBox(label); self.checks[key]=check; form.addRow("",check)
+        general_layout.addLayout(form); edit_layout.addWidget(general)
+        crop,crop_layout=panel("Веб-камера или аватар · вертикальный монтаж",self)
+        crop_layout.addWidget(muted_label("Открой кадр именно с этого канала и выдели лицо или аватар. Координаты относятся к исходному кадру; в готовом вертикальном клипе область выводится снизу согласно композиции."))
+        self.vertical=VerticalSettings(config,standalone=False)
+        crop_layout.addWidget(self.vertical); edit_layout.addWidget(crop)
+        save_bottom=QPushButton("Сохранить все настройки профиля"); save_bottom.setObjectName("PrimaryButton"); save_bottom.clicked.connect(self._save)
+        edit_layout.addWidget(save_bottom)
+        layout.addWidget(self.editor); layout.addStretch(1)
+
+        self.selector.currentIndexChanged.connect(self._switch)
+        self.save_button.clicked.connect(self._save)
+        self.delete_button.clicked.connect(self._delete)
+        self.use_button.clicked.connect(self._use)
         self.refresh()
 
-    def refresh(self) -> None:
-        profiles = self.database.fetch_all(
-            "SELECT * FROM streamer_profiles ORDER BY name COLLATE NOCASE"
-        )
-        self.table.setRowCount(len(profiles))
-        for row, profile in enumerate(profiles):
-            values = [profile["name"], profile["notes"], profile["created_at"][:10]]
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                item.setData(Qt.ItemDataRole.UserRole, profile["id"])
-                if column == 1:
-                    item.setToolTip(profile["notes"])
-                self.table.setItem(row, column, item)
+    def _current_form(self):
+        return (self.name.text().strip(),self.notes.toPlainText().strip(),dict(
+            clip_count=self.clip_count.value(),
+            **{key:w.currentData() for key,w in self.choices.items()},
+            **{key:w.isChecked() for key,w in self.checks.items()},
+            **self.vertical.values(),
+        ))
 
-    def _add_profile(self) -> None:
-        name, accepted = QInputDialog.getText(self, "Новый стример", "Имя или название профиля:")
-        if not accepted:
-            return
-        name = name.strip()
-        if not name:
-            QMessageBox.warning(self, "Пустое имя", "Укажи название профиля.")
-            return
-        notes, accepted_notes = QInputDialog.getMultiLineText(
-            self,
-            "Заметки о стримере",
-            "Локальные мемы, особенности юмора, имена участников (необязательно):",
-        )
-        if not accepted_notes:
-            notes = ""
+    def _dirty(self):
+        if not self._loaded_id or self._saved_state is None: return False
+        try: return self._current_form()!=self._saved_state
+        except ValueError: return True
+
+    def _confirm_switch(self):
+        if not self._dirty(): return True
+        result=QMessageBox.question(self,"Несохранённые настройки","Сохранить изменения текущего профиля перед переключением?",
+            QMessageBox.StandardButton.Save|QMessageBox.StandardButton.Discard|QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save)
+        if result==QMessageBox.StandardButton.Save: return self._save()
+        return result==QMessageBox.StandardButton.Discard
+
+    def refresh(self):
+        preferred=self._loaded_id or self.config.get("selected_channel_profile","")
+        self._populate(preferred,force=False)
+
+    def _populate(self,preferred="",force=True):
+        self.selector.blockSignals(True)
+        self.selector.clear()
+        profiles=self.service.list()
+        for profile in profiles: self.selector.addItem(profile["name"],profile["id"])
+        idx=self.selector.findData(preferred)
+        self.selector.setCurrentIndex(idx if idx>=0 else (0 if profiles else -1))
+        self.selector.blockSignals(False)
+        selected=self.selector.currentData() or ""
+        if force or selected!=self._loaded_id: self._load(selected)
+        self.editor.setVisible(bool(selected))
+        for button in (self.use_button,self.save_button,self.delete_button): button.setEnabled(bool(selected))
+
+    def _load(self,profile_id):
+        self._loaded_id=profile_id
+        profile=self.service.get(profile_id) if profile_id else None
+        if not profile:
+            self._saved_state=None; self.status.setText("Создай профиль «Игровой» и «IRL» или настрой свой."); return
+        values=profile_settings(profile,self.config)
+        self.name.setText(profile["name"]); self.notes.setPlainText(profile["notes"])
+        self.clip_count.setValue(values["clip_count"])
+        for key,w in self.choices.items(): w.setCurrentIndex(max(0,w.findData(values[key])))
+        for key,w in self.checks.items(): w.setChecked(values[key])
+        self.vertical.load_values(values,clear_preview=True)
+        self._saved_state=self._current_form()
+        self.status.setText(f"Настраивается: {profile['name']}. Сохранение не изменяет ранее добавленные задачи.")
+
+    def _switch(self):
+        next_id=self.selector.currentData() or ""
+        if next_id==self._loaded_id: return
+        if not self._confirm_switch():
+            self.selector.blockSignals(True); self.selector.setCurrentIndex(self.selector.findData(self._loaded_id)); self.selector.blockSignals(False); return
+        self._load(next_id)
+
+    def _create(self,kind):
+        if not self._confirm_switch(): return
+        suggested={"gaming":"Игровой","irl":"IRL","custom":"Мой канал"}[kind]
+        name,ok=QInputDialog.getText(self,"Новый профиль","Название канала / профиля:",text=suggested)
+        if not ok: return
         try:
-            self.database.execute(
-                "INSERT INTO streamer_profiles (id, name, notes, created_at) VALUES (?, ?, ?, ?)",
-                (uuid4().hex, name, notes.strip(), datetime.now().astimezone().isoformat(timespec="seconds")),
-            )
-        except sqlite3.IntegrityError:
-            QMessageBox.warning(self, "Профиль существует", "Профиль с таким именем уже есть.")
-            return
-        self.refresh()
+            notes={"irl":"IRL: живое общение, реакции лица, шутки, истории и неожиданные ситуации. Не требуй игровых событий.",
+                   "gaming":"Игровой контент: интересные игровые моменты, фейлы, реакции и диалоги."}.get(kind,"")
+            profile_id=self.service.create(name,notes,template(kind,self.config))
+        except ValueError as exc:
+            QMessageBox.warning(self,"Не удалось создать профиль",str(exc)); return
+        self._populate(profile_id)
+        self.status.setText("Профиль создан. Выдели точную область камеры на кадре своего канала и сохрани настройки.")
 
-    def _delete_profile(self) -> None:
-        row = self.table.currentRow()
-        if row < 0:
-            QMessageBox.information(self, "Не выбрано", "Сначала выбери профиль.")
-            return
-        item = self.table.item(row, 0)
-        profile_id = item.data(Qt.ItemDataRole.UserRole) if item else None
-        if profile_id and QMessageBox.question(self, "Удалить профиль?", "Удалить выбранный профиль и его заметки?") == QMessageBox.StandardButton.Yes:
-            self.database.execute("DELETE FROM streamer_profiles WHERE id = ?", (str(profile_id),))
-            self.refresh()
+    def _save(self):
+        if not self._loaded_id: return False
+        try:
+            name,notes,settings=self._current_form()
+            self.service.update(self._loaded_id,name,notes,settings)
+        except ValueError as exc:
+            QMessageBox.warning(self,"Проверь настройки",str(exc)); return False
+        self._saved_state=self._current_form()
+        idx=self.selector.findData(self._loaded_id)
+        if idx>=0: self.selector.setItemText(idx,name)
+        self.status.setText(f"Профиль «{name}» сохранён.")
+        return True
+
+    def _delete(self):
+        if not self._loaded_id: return
+        if QMessageBox.question(self,"Удалить профиль?","Удалится только набор настроек. Существующие клипы, оценки и задания останутся. Несохранённые изменения пропадут.")!=QMessageBox.StandardButton.Yes: return
+        deleted=self._loaded_id
+        self.service.delete(deleted)
+        if self.config.get("selected_channel_profile","")==deleted: self.config.set("selected_channel_profile","")
+        self._loaded_id=""; self._saved_state=None; self._populate()
+
+    def _use(self):
+        if not self._loaded_id: return
+        if self._dirty() and not self._save(): return
+        self.config.set("selected_channel_profile",self._loaded_id)
+        self.profile_selected.emit(self._loaded_id)

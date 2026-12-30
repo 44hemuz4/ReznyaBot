@@ -72,21 +72,17 @@ class QueuePage(QWidget):
         layout.addWidget(self.stage_label)
         layout.addWidget(self.progress_bar)
         layout.addWidget(self.metrics)
-        self.table = QTableWidget(0, 7)
+        self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels([
-            "Источник", "Ссылка", "Роликов", "Формат", "Статус", "Прогресс", "Создано",
+            "Профиль", "Источник", "Ссылка", "Роликов", "Формат", "Статус", "Прогресс", "Создано",
         ])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setColumnWidth(0, 82)
-        self.table.setColumnWidth(1, 260)
-        self.table.setColumnWidth(2, 65)
-        self.table.setColumnWidth(3, 70)
-        self.table.setColumnWidth(4, 125)
-        self.table.setColumnWidth(5, 95)
+        for column,width in enumerate((125,75,180,65,65,105,85)):
+            self.table.setColumnWidth(column,width)
         layout.addWidget(self.table)
         self.note = QLabel("Очередь сохраняется в SQLite и переживает перезапуск приложения.")
         self.note.setObjectName("Muted")
@@ -119,6 +115,7 @@ class QueuePage(QWidget):
         for row_index, job in enumerate(jobs):
             stage = str(job.get("stage") or STATUS_LABELS.get(job["status"], job["status"]))
             display = [
+                job.get("profile_name") or ("Без профиля" if not job.get("streamer_profile_id") else "Удалённый профиль"),
                 str(job["source"]).upper(),
                 job["source_url"],
                 str(job["clip_count"]),
@@ -130,9 +127,11 @@ class QueuePage(QWidget):
             for column, value in enumerate(display):
                 item = QTableWidgetItem(value)
                 item.setData(Qt.ItemDataRole.UserRole, job["id"])
-                if column == 1:
+                if column == 0:
+                    item.setToolTip(value)
+                if column == 2:
                     item.setToolTip(job["source_url"])
-                if column == 4:
+                if column == 5:
                     item.setToolTip(stage)
                 self.table.setItem(row_index, column, item)
         self.table.resizeRowsToContents()

@@ -186,7 +186,7 @@ class PublishingPage(QWidget):
         self.clips.blockSignals(True)
         try:
             self.clips.clear()
-            for c in self.service.list_clips(): self.clips.addItem(c['title'],c['id'])
+            for c in self.service.list_clips(): self.clips.addItem((f"[{c['profile_name']}] " if c.get('profile_name') else '')+c['title'],c['id'])
             i=self.clips.findData(current)
             if i>=0: self.clips.setCurrentIndex(i)
         finally:

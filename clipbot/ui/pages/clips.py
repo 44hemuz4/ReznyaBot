@@ -163,9 +163,12 @@ class ClipsPage(QWidget):
         export=QPushButton("Экспорт лайкнутых")
         for w in (self.filter,self.sort,self.search): filters.addWidget(w)
         root.addLayout(filters)
-        extra=QHBoxLayout(); extra.addStretch(1); extra.addWidget(self.repeat); extra.addWidget(export); root.addLayout(extra)
+        extra=QHBoxLayout()
+        self.channel_filter=QComboBox(); self.channel_filter.addItem("Все каналы",None)
+        extra.addWidget(self.channel_filter,1); extra.addStretch(1); extra.addWidget(self.repeat); extra.addWidget(export); root.addLayout(extra)
         self.filter.currentIndexChanged.connect(self.refresh)
         self.sort.currentIndexChanged.connect(self.refresh)
+        self.channel_filter.currentIndexChanged.connect(self.refresh)
         self._search_timer.timeout.connect(self.refresh)
         self.search.textChanged.connect(lambda _: self._search_timer.start())
         self.repeat.toggled.connect(lambda checked: config.set("feed_repeat",checked) if config else None)
@@ -396,9 +399,21 @@ class ClipsPage(QWidget):
 
     def refresh(self) -> None:
         previous_id = self.current_clip_id() or self._restore_id
+        all_clips=self.clip_service.list_clips(limit=1000000)
+        selected_channel=self.channel_filter.currentData()
+        channels={}
+        for clip in all_clips:
+            pid=clip.get("streamer_profile_id") or ""
+            channels.setdefault(pid,clip.get("profile_name") or ("Без профиля" if not pid else "Удалённый профиль"))
+        self.channel_filter.blockSignals(True)
+        self.channel_filter.clear(); self.channel_filter.addItem("Все каналы",None)
+        for pid,label in sorted(channels.items(),key=lambda x:x[1].casefold()):
+            self.channel_filter.addItem(label,pid)
+        self.channel_filter.setCurrentIndex(max(0,self.channel_filter.findData(selected_channel)))
+        self.channel_filter.blockSignals(False)
         self.clips = [
             clip
-            for clip in self.clip_service.list_clips(limit=1000000)
+            for clip in all_clips
             if Path(clip["file_path"]).is_file() and self._matches(clip)
         ]
         key=self.sort.currentData()
@@ -465,7 +480,7 @@ class ClipsPage(QWidget):
         start = float(clip["start_sec"])
         end = float(clip["end_sec"])
         duration = float(clip["duration"])
-        self.info_eyebrow.setText(f"РЕЗНЯБОТ · {source}")
+        self.info_eyebrow.setText(f"РЕЗНЯБОТ · {source}"+(f" · {clip['profile_name']}" if clip.get("profile_name") else ""))
         self.clip_title.setText(clip.get("title") or "Интересный момент")
         self.clip_meta.setText(
             f"{self._timecode(start)} – {self._timecode(end)}\n"
@@ -590,6 +605,8 @@ class ClipsPage(QWidget):
         except (ValueError,TypeError): return 0.
 
     def _matches(self,c):
+        channel=self.channel_filter.currentData()
+        if channel is not None and (c.get("streamer_profile_id") or "")!=channel: return False
         f=self.filter.currentData()
         rating=int(c.get("rating") or 0)
         if f=="new" and rating!=0: return False
@@ -620,6 +637,8 @@ class ClipsPage(QWidget):
         copied=skipped=failed=0
         for c in self.clip_service.list_clips(limit=1000000):
             if c.get("rating")!=1: continue
+            channel=self.channel_filter.currentData()
+            if channel is not None and (c.get("streamer_profile_id") or "")!=channel: continue
             src=Path(c["file_path"]); dst=Path(folder)/src.name
             if dst.exists(): skipped+=1; continue
             try: shutil.copy2(src,dst); copied+=1

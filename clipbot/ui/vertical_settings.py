@@ -120,7 +120,7 @@ class FramePreview(QWidget):
 class VerticalSettings(QWidget):
     saved = Signal()
 
-    def __init__(self, config: ConfigStore):
+    def __init__(self, config: ConfigStore, standalone=True):
         super().__init__()
         self.config = config
         root = QVBoxLayout(self)
@@ -171,10 +171,11 @@ class VerticalSettings(QWidget):
         preview.addWidget(self.source, 3)
         preview.addWidget(self.composition, 2)
         root.addLayout(preview)
-        save = QPushButton("Сохранить вертикальный монтаж")
-        save.setObjectName("PrimaryButton")
-        save.clicked.connect(self._save)
-        root.addWidget(save)
+        if standalone:
+            save = QPushButton("Сохранить вертикальный монтаж")
+            save.setObjectName("PrimaryButton")
+            save.clicked.connect(self._save)
+            root.addWidget(save)
         self.source.rect_selected.connect(self._set_rect)
         self.mode.currentIndexChanged.connect(self._refresh)
         self.height.valueChanged.connect(self._refresh)
@@ -236,14 +237,28 @@ class VerticalSettings(QWidget):
         self.source.set_image(image)
         self.composition.set_image(image)
 
+    def values(self):
+        return dict(vertical_layout_mode=self.mode.currentData(),
+                    avatar_rect=list(validated_rect(self._rect())),
+                    avatar_height=self.height.value())
+
+    def load_values(self, values, clear_preview=False):
+        self.mode.setCurrentIndex(max(0,self.mode.findData(values.get("vertical_layout_mode","center"))))
+        self.height.setValue(int(values.get("avatar_height",30)))
+        for spin,value in zip(self.spins,validated_rect(values.get("avatar_rect",DEFAULT_RECT))):
+            spin.setValue(value)
+        if clear_preview:
+            self.source.set_image(QImage())
+            self.composition.set_image(QImage())
+        self._refresh()
+
     def _save(self):
         try:
             rect = validated_rect(self._rect())
         except (ValueError, TypeError) as exc:
             QMessageBox.warning(self, "Проверь область", str(exc))
             return
-        self.config.data.update(vertical_layout_mode=self.mode.currentData(), avatar_rect=list(rect),
-                                avatar_height=self.height.value())
+        self.config.data.update(self.values())
         self.config.save()
         self.saved.emit()
         QMessageBox.information(self, "Сохранено", "Новые вертикальные клипы будут монтироваться по этой настройке.")

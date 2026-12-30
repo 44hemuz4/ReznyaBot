@@ -448,6 +448,8 @@ class ClipProcessingWorker(QThread):
             job = database.fetch_one("SELECT * FROM jobs WHERE id=?", (self.job_id,))
             if not job:
                 raise RuntimeError("Задание не найдено в базе данных.")
+            from ..services.channel_profiles import apply_job_snapshot
+            self.config=apply_job_snapshot(self.config,job)
             JobService(database).mark_running(self.job_id)
 
             temp_root = Path(str(self.config.get("temp_dir") or TEMP_DIR))
@@ -546,13 +548,14 @@ class ClipProcessingWorker(QThread):
             candidates=None
             previous=[]
             plan_key=[fingerprint,count,window,job.get("moment_type"),job.get("hint_times"),job.get("streamer_profile_id"),editor_prompt,game_profile,mode,self.config.get("vision_model"),bool(job.get("trim_pauses")),bool(self.config.get("yamnet_enabled",True)),"v040"]
+            if job.get("profile_settings_json") not in (None,"{}",""): plan_key += [job.get("profile_notes",""),bool(self.config.get("personal_ranking",True))]
             try:
                 cached=json.loads(plan.read_text(encoding="utf-8"))
                 if cached["key"]==plan_key and cached["candidates"]: candidates=[ClipCandidate(**c) for c in cached["candidates"]]
             except (OSError,ValueError,KeyError,TypeError): pass
             if candidates is None:
                 visual=None
-                profile=database.fetch_one("SELECT notes FROM streamer_profiles WHERE id=?",(job.get("streamer_profile_id",""),)) or {}
+                profile={"notes":job.get("profile_notes","")}
                 moment_type=job.get("moment_type","all")
                 forced=forced_candidates(json.loads(job.get("hint_times") or "[]"),actual_duration,window,transcript_segments,count)
                 if mode!="fast" or job.get("trim_pauses"):
@@ -642,7 +645,7 @@ class ClipProcessingWorker(QThread):
                 else:
                     eligible=all_candidates
                 old=database.fetch_all("""SELECT clips.start_sec,clips.end_sec,clips.transcript,clips.file_path FROM clips JOIN jobs ON clips.job_id=jobs.id
-                    WHERE jobs.source_url=? AND jobs.aspect_ratio=? AND jobs.id!=? AND jobs.status='completed'""",(job["source_url"],job["aspect_ratio"],self.job_id))
+                    WHERE jobs.source_url=? AND jobs.aspect_ratio=? AND jobs.streamer_profile_id=? AND jobs.id!=? AND jobs.status='completed'""",(job["source_url"],job["aspect_ratio"],job.get("streamer_profile_id",""),self.job_id))
                 previous=[ClipCandidate(r["start_sec"],r["end_sec"],0,r["transcript"],{}) for r in old if Path(r["file_path"]).is_file()]
                 candidates=forced+select(eligible,count-len(forced),rank,moment_type,exclude=forced,editor_prompt=editor_prompt,history=previous)
                 for c in candidates:

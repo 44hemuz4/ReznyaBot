@@ -8,7 +8,7 @@ from typing import Any
 from .paths import DATABASE_FILE
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 class Database:
@@ -98,10 +98,22 @@ class Database:
                 "editor_prompt": "TEXT NOT NULL DEFAULT ''",
                 "game_profile": "TEXT NOT NULL DEFAULT ''",
                 "trim_pauses": "INTEGER NOT NULL DEFAULT 0",
+                "profile_settings_json": "TEXT NOT NULL DEFAULT '{}'",
+                "profile_name": "TEXT NOT NULL DEFAULT ''",
+                "profile_notes": "TEXT NOT NULL DEFAULT ''",
             }
             for name, definition in job_migrations.items():
                 if name not in job_columns:
                     connection.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+
+            profiles_columns = self._columns(connection, "streamer_profiles")
+            if "settings_json" not in profiles_columns:
+                connection.execute("ALTER TABLE streamer_profiles ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'")
+            if "profile_name" not in job_columns:
+                connection.execute("""UPDATE jobs SET profile_name=COALESCE(
+                    (SELECT name FROM streamer_profiles WHERE id=jobs.streamer_profile_id),''),
+                    profile_notes=COALESCE((SELECT notes FROM streamer_profiles WHERE id=jobs.streamer_profile_id),'')
+                    WHERE streamer_profile_id!=''""")
 
             feedback_columns = self._columns(connection, "feedback")
             if "clip_id" not in feedback_columns:

@@ -8,8 +8,9 @@ from ..validators import identify_source
 
 
 class JobService:
-    def __init__(self, database: Database) -> None:
+    def __init__(self, database: Database, config=None) -> None:
         self.database = database
+        self.config = config
 
     def create_job(
         self,
@@ -49,16 +50,23 @@ class JobService:
         clip_count=requested_count(editor_prompt,clip_count)
         if len(editor_prompt)>1200: raise ValueError("Промпт: максимум 1200 символов.")
         if game_profile not in GAME_PROFILES: raise ValueError("Неизвестный игровой профиль.")
+        from .channel_profiles import ChannelProfileService, job_snapshot
+        profile=ChannelProfileService(self.database).get(streamer_profile_id) if streamer_profile_id else None
+        if streamer_profile_id and profile is None:
+            raise ValueError("Профиль канала больше не существует. Выбери другой.")
+        snapshot=job_snapshot(profile,self.config) if profile is not None or self.config is not None else {}
+        profile_name=profile["name"] if profile else ""
+        profile_notes=profile["notes"] if profile else ""
         now = datetime.now().astimezone().isoformat(timespec="seconds")
         job_id = uuid4().hex
         self.database.execute(
             """INSERT INTO jobs (
                 id, source_url, source, status, clip_count, clip_duration,
-                aspect_ratio, quality, created_at, updated_at, whisper_model, keep_source, moment_type, streamer_profile_id, hint_times, editor_prompt, game_profile, trim_pauses
-            ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                aspect_ratio, quality, created_at, updated_at, whisper_model, keep_source, moment_type, streamer_profile_id, hint_times, editor_prompt, game_profile, trim_pauses, profile_settings_json, profile_name, profile_notes
+            ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 job_id, source_url.strip(), source, int(clip_count), int(clip_duration),
-                aspect_ratio, quality, now, now, whisper_model, int(keep_source), moment_type, streamer_profile_id, json.dumps(hints), editor_prompt, game_profile, int(trim_pauses),
+                aspect_ratio, quality, now, now, whisper_model, int(keep_source), moment_type, streamer_profile_id, json.dumps(hints), editor_prompt, game_profile, int(trim_pauses), json.dumps(snapshot,ensure_ascii=False), profile_name, profile_notes,
             ),
         )
         return job_id

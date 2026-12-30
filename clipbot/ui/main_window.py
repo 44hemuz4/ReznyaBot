@@ -45,7 +45,7 @@ NAV_ITEMS = [
     ("Лента клипов", "▶", "clips"),
     ("Публикация", "↑", "publishing"),
     ("Библиотека", "▣", "library"),
-    ("Стримеры", "◎", "streamers"),
+    ("Профили каналов", "◎", "streamers"),
     ("Обучение", "✦", "learning"),
     ("Настройки", "⚙", "settings"),
     ("Диагностика", "⌁", "diagnostics"),
@@ -63,7 +63,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.database = database
         self.config = config
-        self.job_service = JobService(database)
+        self.job_service = JobService(database,config)
         self.clip_service = ClipService(database)
         self.library_service = LibraryService()
         self.nav_buttons: dict[str, QPushButton] = {}
@@ -186,7 +186,7 @@ class MainWindow(QMainWindow):
         self.clips = ClipsPage(self.clip_service,config)
         self.publishing = PublishingPage(self.clip_service, lambda: self.run_queue_requested or bool(self.worker and self.worker.isRunning()), config=config)
         self.library = LibraryPage(config, self.library_service)
-        self.streamers = StreamersPage(database)
+        self.streamers = StreamersPage(database,config)
         self.learning = LearningPage(database)
         self.settings = SettingsPage(config)
         self.diagnostics = DiagnosticsPage(database, config)
@@ -221,6 +221,8 @@ class MainWindow(QMainWindow):
 
         self.statusBar().showMessage("Готово · локальная база данных подключена")
         self.dashboard.new_task_requested.connect(lambda: self.show_page("new_task"))
+        self.new_task.profiles_requested.connect(lambda: self.show_page("streamers"))
+        self.streamers.profile_selected.connect(lambda _id: self.show_page("new_task"))
         self.new_task.job_created.connect(self._on_job_created)
         self.queue.changed.connect(self._refresh_summary_pages)
         self.queue.start_queue_requested.connect(self._start_queue)

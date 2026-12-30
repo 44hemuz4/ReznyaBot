@@ -12,10 +12,15 @@ from .common import muted_label, page_heading, panel
 
 class NewTaskPage(QWidget):
     job_created = Signal(str)
+    profiles_requested = Signal()
 
     def __init__(self, job_service: JobService, config=None) -> None:
         super().__init__()
         self.job_service = job_service
+        self.config=config
+        self._profile_signature=None
+        from ...services.channel_profiles import ChannelProfileService
+        self.channel_profiles=ChannelProfileService(job_service.database)
         outer=QVBoxLayout(self)
         scroll=QScrollArea(self); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.Shape.NoFrame)
         content=QWidget(); scroll.setWidget(content); outer.addWidget(scroll)
@@ -29,6 +34,15 @@ class NewTaskPage(QWidget):
         form_panel, form_layout = panel("Источник и параметры обработки", self)
         form = QFormLayout()
         form.setVerticalSpacing(13)
+        self.profile=QComboBox()
+        profile_row=QHBoxLayout(); profile_row.addWidget(self.profile,1)
+        edit_profiles=QPushButton("Настроить")
+        edit_profiles.clicked.connect(self.profiles_requested.emit)
+        profile_row.addWidget(edit_profiles)
+        form.addRow("Профиль канала",profile_row)
+        self.profile_hint=muted_label("Без профиля · используются общие настройки")
+        self.profile_hint.setWordWrap(True)
+        form.addRow("",self.profile_hint)
         self.url_input = QLineEdit()
         self.url_input.setPlaceholderText("https://www.youtube.com/watch?v=… или https://www.twitch.tv/videos/…")
         self.url_input.setClearButtonEnabled(True)
@@ -80,8 +94,6 @@ class NewTaskPage(QWidget):
         for label,key in [("Все интересные","all"),("Смешные","funny"),("Эпичные игровые","epic"),("Эмоциональные","emotional"),("Необычные","other")]:
             self.moment_type.addItem(label,key)
         form.addRow("Приоритет моментов",self.moment_type)
-        self.profile=QComboBox()
-        form.addRow("Профиль стримера",self.profile)
         self.hints=QLineEdit()
         self.hints.setPlaceholderText("Например 12:31, 1:05:10")
         self.hints.setToolTip("Известные интересные таймкоды; бот обязательно попробует их вырезать в рамках количества клипов")
@@ -98,7 +110,6 @@ class NewTaskPage(QWidget):
         self.trim_pauses = QCheckBox("Убирать длинные тихие паузы без речи и движения")
         self.trim_pauses.setChecked(False)
         form.addRow("",self.trim_pauses)
-        self.refresh()
         form_layout.addLayout(form)
 
         self.keep_source = QCheckBox("Сохранить полный исходник после обработки")
@@ -117,14 +128,41 @@ class NewTaskPage(QWidget):
         form_layout.addWidget(create_button)
         root.addWidget(form_panel, 0)
         root.addStretch(1)
+        self.profile.currentIndexChanged.connect(self._select_profile)
+        self.refresh()
 
     def refresh(self):
-        current=self.profile.currentData()
+        current=self.config.get("selected_channel_profile","") if self.config is not None else (self.profile.currentData() or "")
+        self.profile.blockSignals(True)
         self.profile.clear()
-        self.profile.addItem("Без профиля","")
-        for p in self.job_service.database.fetch_all("SELECT id,name FROM streamer_profiles ORDER BY name"):
+        self.profile.addItem("Без профиля · общие настройки","")
+        for p in self.channel_profiles.list():
             self.profile.addItem(p["name"],p["id"])
         self.profile.setCurrentIndex(max(0,self.profile.findData(current)))
+        self.profile.blockSignals(False)
+        self._select_profile()
+
+    def _select_profile(self):
+        profile_id=self.profile.currentData() or ""
+        profile=self.channel_profiles.get(profile_id) if profile_id else None
+        signature=(profile_id,profile.get("settings_json","") if profile else "")
+        if self.config is not None and self.config.get("selected_channel_profile","")!=profile_id:
+            self.config.set("selected_channel_profile",profile_id)
+        if signature==self._profile_signature: return
+        from ...services.channel_profiles import profile_settings
+        settings=profile_settings(profile,self.config)
+        self.clip_count.setValue(settings["clip_count"])
+        for widget,key in ((self.clip_duration,"clip_duration"),(self.aspect_ratio,"aspect_ratio"),
+            (self.quality,"quality"),(self.whisper_model,"whisper_model"),(self.moment_type,"moment_type"),(self.game,"game_profile")):
+            widget.setCurrentIndex(max(0,widget.findData(settings[key])))
+        self.trim_pauses.setChecked(settings["trim_pauses"])
+        self.keep_source.setChecked(settings["keep_source"])
+        if profile:
+            x,y,w,h=settings["avatar_rect"]
+            mode={"center":"центр кадра","overlay":"камера поверх","panel":"камера отдельной панелью"}[settings["vertical_layout_mode"]]
+            self.profile_hint.setText(f"{mode} · область исходника X {x}%, Y {y}%, {w}×{h}% · настройки фиксируются при добавлении задачи.")
+        else: self.profile_hint.setText("Без профиля · используются общие настройки.")
+        self._profile_signature=signature
 
     def _create_job(self) -> None:
         url = self.url_input.text().strip()

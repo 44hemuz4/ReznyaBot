@@ -31,9 +31,12 @@ class ClipService:
 
     def list_clips(self, limit: int = 1000) -> list[dict]:
         return self.database.fetch_all(
-            """SELECT clips.*, jobs.source, jobs.source_url, COALESCE(feedback.rating,0) AS rating
+            """SELECT clips.*, jobs.source, jobs.source_url, jobs.streamer_profile_id,
+               COALESCE(streamer_profiles.name,NULLIF(jobs.profile_name,''),'') AS profile_name,
+               COALESCE(feedback.rating,0) AS rating
                FROM clips JOIN jobs ON jobs.id=clips.job_id
                LEFT JOIN feedback ON feedback.clip_id=clips.id
+               LEFT JOIN streamer_profiles ON streamer_profiles.id=jobs.streamer_profile_id
                ORDER BY clips.created_at DESC LIMIT ?""",
             (limit,),
         )
