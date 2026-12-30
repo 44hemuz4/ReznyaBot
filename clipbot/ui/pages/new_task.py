@@ -157,7 +157,10 @@ class NewTaskPage(QWidget):
             widget.setCurrentIndex(max(0,widget.findData(settings[key])))
         self.trim_pauses.setChecked(settings["trim_pauses"])
         self.keep_source.setChecked(settings["keep_source"])
-        if profile:
+        if profile and settings["portrait_preset"] in ("vtuber","webcam"):
+            label="аватар VTuber" if settings["portrait_preset"]=="vtuber" else "веб-камера"
+            self.profile_hint.setText(f"AI автоматически найдёт {label} для 9:16 · настройки фиксируются при добавлении задачи.")
+        elif profile:
             x,y,w,h=settings["avatar_rect"]
             mode={"center":"центр кадра","overlay":"камера поверх","panel":"камера отдельной панелью"}[settings["vertical_layout_mode"]]
             self.profile_hint.setText(f"{mode} · область исходника X {x}%, Y {y}%, {w}×{h}% · настройки фиксируются при добавлении задачи.")

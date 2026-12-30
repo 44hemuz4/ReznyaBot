@@ -8,7 +8,7 @@ from typing import Any
 from .paths import DATABASE_FILE
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 class Database:
@@ -109,6 +109,8 @@ class Database:
             profiles_columns = self._columns(connection, "streamer_profiles")
             if "settings_json" not in profiles_columns:
                 connection.execute("ALTER TABLE streamer_profiles ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'")
+            if "avatar_reference_json" not in profiles_columns:
+                connection.execute("ALTER TABLE streamer_profiles ADD COLUMN avatar_reference_json TEXT NOT NULL DEFAULT '{}'")
             if "profile_name" not in job_columns:
                 connection.execute("""UPDATE jobs SET profile_name=COALESCE(
                     (SELECT name FROM streamer_profiles WHERE id=jobs.streamer_profile_id),''),

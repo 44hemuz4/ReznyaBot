@@ -36,6 +36,8 @@ class FramePreview(QWidget):
         self.portrait = portrait
         self.image = QImage()
         self.region = DEFAULT_RECT.copy()
+        self.content_region = [0,0,100,100]
+        self.selection = "avatar"
         self.mode = "center"
         self.percentage = 30
         self._start = None
@@ -47,8 +49,9 @@ class FramePreview(QWidget):
         self.image = image
         self.update()
 
-    def set_layout(self, mode, rect, percentage):
+    def set_layout(self, mode, rect, percentage, content_rect=None):
         self.mode, self.region, self.percentage = mode, list(rect), percentage
+        self.content_region = list(content_rect or [0,0,100,100])
         self.update()
 
     def paintEvent(self, event):
@@ -64,10 +67,15 @@ class FramePreview(QWidget):
         src = QRectF(self.image.rect())
         x, y, w, h = self.region
         region = QRectF(src.width()*x/100, src.height()*y/100, src.width()*w/100, src.height()*h/100)
+        cx,cy,cw,ch=self.content_region
+        content=QRectF(src.width()*cx/100,src.height()*cy/100,src.width()*cw/100,src.height()*ch/100)
         if not self.portrait:
             self._display = _fit(self.image, bounds)
             painter.drawImage(self._display, self.image, src)
             d = self._display
+            if self.content_region!=[0,0,100,100] or self.selection=="content":
+                painter.setPen(QPen(QColor("#FF2E63"),3))
+                painter.drawRect(QRectF(d.x()+d.width()*cx/100,d.y()+d.height()*cy/100,d.width()*cw/100,d.height()*ch/100))
             if self.mode != "center":
                 area = QRectF(d.x()+d.width()*x/100, d.y()+d.height()*y/100, d.width()*w/100, d.height()*h/100)
                 painter.setPen(QPen(QColor("#08D9D6"), 3))
@@ -80,10 +88,10 @@ class FramePreview(QWidget):
         if self.mode == "panel":
             top_area = QRectF(target.x(), target.y(), width, height-bottom)
             avatar_area = QRectF(target.x(), top_area.bottom(), width, bottom)
-            painter.drawImage(top_area, self.image, _cover(src, top_area))
+            painter.drawImage(top_area, self.image, _cover(content, top_area))
             painter.drawImage(avatar_area, self.image, _cover(region, avatar_area))
         else:
-            painter.drawImage(target, self.image, _cover(src, target))
+            painter.drawImage(target, self.image, _cover(content, target))
             if self.mode == "overlay" and region.width() > 0 and region.height() > 0:
                 scale = min(width/region.width(), bottom/region.height())
                 aw, ah = region.width()*scale, region.height()*scale
@@ -128,9 +136,9 @@ class VerticalSettings(QWidget):
         form = QFormLayout()
         self.mode = QComboBox()
         for title, value in (
-            ("Центр игры · на весь экран", "center"),
-            ("Центр игры + аватар поверх снизу", "overlay"),
-            ("Игра сверху + отдельная панель аватара", "panel"),
+            ("Основное видео · на весь экран", "center"),
+            ("Основное видео + камера поверх снизу", "overlay"),
+            ("Основное видео сверху + камера снизу", "panel"),
         ):
             self.mode.addItem(title, value)
         idx = self.mode.findData(config.get("vertical_layout_mode", "center"))
@@ -156,9 +164,17 @@ class VerticalSettings(QWidget):
             self.spins.append(spin)
             row.addWidget(spin)
         form.addRow("Область в исходнике", row)
+        self.content_rect=list(config.get("content_rect",[0,0,100,100]))
+        self.selection=QComboBox()
+        self.selection.addItem("Камера / аватар (бирюзовая рамка)","avatar")
+        self.selection.addItem("Основное видео (розовая рамка)","content")
+        form.addRow("Какую область выделить",self.selection)
+        reset=QPushButton("Основное видео: весь исходный кадр")
+        reset.clicked.connect(self._reset_content)
+        form.addRow("",reset)
         root.addLayout(form)
 
-        tip = QLabel("Загрузи кадр или локальную запись и выдели прямоугольником аватар. Настройка действует на следующие вертикальные клипы.")
+        tip = QLabel("1. Открой скриншот или видео. 2. Выбери область камеры и выдели её мышью. 3. Переключись на основное видео и выдели нужную область. 4. Проверь предпросмотр справа и сохрани.")
         tip.setWordWrap(True)
         tip.setObjectName("Subtitle")
         root.addWidget(tip)
@@ -176,7 +192,8 @@ class VerticalSettings(QWidget):
             save.setObjectName("PrimaryButton")
             save.clicked.connect(self._save)
             root.addWidget(save)
-        self.source.rect_selected.connect(self._set_rect)
+        self.source.rect_selected.connect(self._selection_rect)
+        self.selection.currentIndexChanged.connect(self._refresh)
         self.mode.currentIndexChanged.connect(self._refresh)
         self.height.valueChanged.connect(self._refresh)
         for spin in self.spins:
@@ -185,6 +202,16 @@ class VerticalSettings(QWidget):
 
     def _rect(self):
         return [spin.value() for spin in self.spins]
+
+    def _reset_content(self):
+        self.content_rect=[0,0,100,100]
+        self._refresh()
+
+    def _selection_rect(self,rect):
+        if self.selection.currentData()=="content":
+            self.content_rect=list(validated_rect(rect))
+            self._refresh()
+        else: self._set_rect(rect)
 
     def _set_rect(self, rect):
         if self.mode.currentData() == "center":
@@ -204,8 +231,9 @@ class VerticalSettings(QWidget):
             rect = validated_rect(self._rect())
         except (ValueError, TypeError):
             return
-        self.source.set_layout(mode, rect, self.height.value())
-        self.composition.set_layout(mode, rect, self.height.value())
+        self.source.selection=self.selection.currentData()
+        self.source.set_layout(mode, rect, self.height.value(),self.content_rect)
+        self.composition.set_layout(mode, rect, self.height.value(),self.content_rect)
 
     def _choose_image(self):
         filename, _ = QFileDialog.getOpenFileName(
@@ -240,9 +268,11 @@ class VerticalSettings(QWidget):
     def values(self):
         return dict(vertical_layout_mode=self.mode.currentData(),
                     avatar_rect=list(validated_rect(self._rect())),
-                    avatar_height=self.height.value())
+                    avatar_height=self.height.value(),content_rect=list(validated_rect(self.content_rect)))
 
     def load_values(self, values, clear_preview=False):
+        self.content_rect=list(validated_rect(values.get("content_rect",[0,0,100,100])))
+        self.selection.setCurrentIndex(0)
         self.mode.setCurrentIndex(max(0,self.mode.findData(values.get("vertical_layout_mode","center"))))
         self.height.setValue(int(values.get("avatar_height",30)))
         for spin,value in zip(self.spins,validated_rect(values.get("avatar_rect",DEFAULT_RECT))):

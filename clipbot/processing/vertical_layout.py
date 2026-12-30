@@ -32,12 +32,13 @@ def _region_crop(rect) -> str:
     )
 
 
-def build_vertical_filter(width: int, height: int, mode: str, rect, avatar_height: int = 30) -> str:
+def build_vertical_filter(width: int, height: int, mode: str, rect, avatar_height: int = 30, content_rect=None) -> str:
     """Return a filter_complex graph with labeled output [vout]."""
     if mode not in MODES:
         raise ValueError("Неизвестный режим вертикального монтажа.")
+    main = "" if content_rect is None or list(content_rect)==[0,0,100,100] else _region_crop(content_rect)+","
     if mode == "center":
-        return f"[0:v:0]{_cover(width, height)}[vout]"
+        return f"[0:v:0]{main}{_cover(width, height)}[vout]"
     region = _region_crop(rect)
     percentage = max(15, min(45, int(avatar_height)))
     bottom_h = max(2, height * percentage // 200 * 2)
@@ -45,13 +46,13 @@ def build_vertical_filter(width: int, height: int, mode: str, rect, avatar_heigh
         upper_h = height - bottom_h
         return (
             f"[0:v:0]split=2[game][avatar];"
-            f"[game]{_cover(width, upper_h)}[top];"
+            f"[game]{main}{_cover(width, upper_h)}[top];"
             f"[avatar]{region},{_cover(width, bottom_h)}[bottom];"
             f"[top][bottom]vstack=inputs=2[vout]"
         )
     return (
         f"[0:v:0]split=2[game][avatar];"
-        f"[game]{_cover(width, height)}[base];"
+        f"[game]{main}{_cover(width, height)}[base];"
         f"[avatar]{region},scale={width}:{bottom_h}:force_original_aspect_ratio=decrease"
         f":force_divisible_by=2,setsar=1[reaction];"
         f"[base][reaction]overlay=x=(W-w)/2:y=H-h:shortest=1[vout]"

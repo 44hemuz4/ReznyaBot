@@ -373,7 +373,7 @@ class ClipProcessingWorker(QThread):
             width, height = (720, 1280) if quality == "720p" else (1080, 1920)
             graph = build_vertical_filter(
                 width, height, str(self.config.get("vertical_layout_mode", "center")),
-                self.config.get("avatar_rect", DEFAULT_RECT), self.config.get("avatar_height", 30),
+                self.config.get("avatar_rect", DEFAULT_RECT), self.config.get("avatar_height", 30), self.config.get("content_rect"),
             )
             vf = None
         else:
@@ -668,6 +668,48 @@ class ClipProcessingWorker(QThread):
             if not candidates:
                 raise RuntimeError("Не найдено достаточно интересных моментов. Попробуй другой режим, запись или добавь таймкоды вручную.")
 
+            # Resolve the overlay once for this VOD, not for each clip.
+            portrait_kind=self.config.get("portrait_preset","custom")
+            portrait_status=""
+            if job["aspect_ratio"]=="9:16" and portrait_kind in ("vtuber","webcam"):
+                from ..services.channel_profiles import ChannelProfileService
+                from .portrait_detection import locate_portrait
+                from .vertical_layout import validated_rect
+                profiles=ChannelProfileService(database)
+                profile_id=job.get("streamer_profile_id","")
+                detection_file=source_dir/"portrait_layout.json"
+                detection_key=[fingerprint,portrait_kind,self.config.get("vision_model"),"portrait-v1"]
+                rect=None
+                try:
+                    cached=json.loads(detection_file.read_text(encoding="utf-8"))
+                    if cached["key"]==detection_key: rect=list(validated_rect(cached["rect"]))
+                except (OSError,ValueError,KeyError,TypeError): pass
+                if rect is None:
+                    self._set_progress(database,79,"AI: поиск аватара / веб-камеры")
+                    try:
+                        reference=profiles.reference(profile_id,portrait_kind)
+                        times=[max(0,min(duration-.05,duration*f)) for f in (.2,.5,.8)]
+                        with LocalAI(self.config.get("vision_model","qwen2.5vl:3b"),self._check_cancelled,
+                                     lambda stage:self._set_progress(database,79,stage)) as ai:
+                            rect,new_reference=locate_portrait(ai,ffmpeg,source_path,times,portrait_kind,reference,self._check_cancelled)
+                        if rect is not None:
+                            tmp=detection_file.with_suffix(".tmp")
+                            tmp.write_text(json.dumps({"key":detection_key,"rect":rect}),encoding="utf-8")
+                            tmp.replace(detection_file)
+                            if new_reference: profiles.remember_reference(profile_id,portrait_kind,new_reference)
+                    except ProcessingCancelled: raise
+                    except Exception:
+                        self._check_cancelled()
+                        logger.exception("Автопоиск области не удался; используется центр кадра")
+                if rect is not None:
+                    self.config.update(vertical_layout_mode="panel",avatar_rect=rect,content_rect=[0,0,100,100],avatar_height=37 if portrait_kind=="vtuber" else 30)
+                    portrait_status="AI: область найдена"
+                else:
+                    self.config.update(vertical_layout_mode="center",content_rect=[0,0,100,100])
+                    portrait_status="AI: область не подтверждена, монтаж по центру"
+                    logger.warning(portrait_status)
+                self._set_progress(database,79,portrait_status)
+
             clip_service = ClipService(database)
             created_count = 0
             render_started=monotonic()
@@ -687,8 +729,9 @@ class ClipProcessingWorker(QThread):
                     f"Монтаж клипа {index}/{len(candidates)}"+(f" · осталось ~{round((monotonic()-render_started)/rendered_count*(len(candidates)-index+1)/60)} мин" if rendered_count else ""),
                 )
                 cuts=candidate.features.get("pause_cuts",[])
-                render_key=hashlib.sha256(json.dumps([job["quality"],job["aspect_ratio"],cuts,self.config.get("subtitles"),self.config.get("avatar_rect"),self.config.get("avatar_height"),self.config.get("vertical_layout_mode")],sort_keys=True).encode()).hexdigest()[:12]
+                render_key=hashlib.sha256(json.dumps([job["quality"],job["aspect_ratio"],cuts,self.config.get("subtitles"),self.config.get("avatar_rect"),self.config.get("avatar_height"),self.config.get("vertical_layout_mode")]+([self.config["content_rect"]] if self.config.get("content_rect",[0,0,100,100])!=[0,0,100,100] else []),sort_keys=True).encode()).hexdigest()[:12]
                 candidate.features["render_key"]=render_key
+                if portrait_status: candidate.features["portrait_status"]=portrait_status
                 existing=clip_service.get_clip(clip_id)
                 if existing and Path(existing["file_path"]).is_file() and abs(existing["start_sec"]-candidate.start_sec)<.01 and abs(existing["end_sec"]-candidate.end_sec)<.01 and json.loads(existing.get("features_json") or "{}").get("render_key")==render_key:
                     created_count+=1
@@ -746,7 +789,8 @@ class ClipProcessingWorker(QThread):
                 kept_source_path = str(source_target)
             JobService(database).complete_job(self.job_id, kept_source_path)
             shutil.rmtree(source_dir, ignore_errors=True)
-            self.progress_changed.emit(self.job_id, 100, "Готово")
+            if portrait_status: database.execute("UPDATE jobs SET stage=? WHERE id=?",("Готово · "+portrait_status,self.job_id))
+            self.progress_changed.emit(self.job_id, 100, "Готово"+(" · "+portrait_status if portrait_status else ""))
             self.completed.emit(self.job_id, created_count)
         except ProcessingCancelled:
             if database is not None:

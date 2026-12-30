@@ -28,6 +28,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Number of HLS/DASH fragments yt-dlp downloads in parallel.
     "download_concurrent_fragments": 4,
     "vertical_layout_mode": "panel",
+    "content_rect": [0, 0, 100, 100],
     "avatar_rect": [0, 62, 33, 38],
     "avatar_height": 37,
     "analysis_mode": "smart",  # fast | smart | deep
