@@ -3,7 +3,7 @@ from __future__ import annotations
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QFileDialog, QHBoxLayout, QCheckBox, QComboBox, QFormLayout, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QPushButton, QSpinBox, QVBoxLayout, QWidget, QScrollArea, QFrame,
 )
 
 from ...services.job_service import JobService
@@ -16,7 +16,10 @@ class NewTaskPage(QWidget):
     def __init__(self, job_service: JobService, config=None) -> None:
         super().__init__()
         self.job_service = job_service
-        root = QVBoxLayout(self)
+        outer=QVBoxLayout(self)
+        scroll=QScrollArea(self); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content=QWidget(); scroll.setWidget(content); outer.addWidget(scroll)
+        root = QVBoxLayout(content)
         root.setContentsMargins(26, 22, 26, 24)
         root.addLayout(page_heading(
             "Новая задача",
@@ -83,6 +86,18 @@ class NewTaskPage(QWidget):
         self.hints.setPlaceholderText("Например 12:31, 1:05:10")
         self.hints.setToolTip("Известные интересные таймкоды; бот обязательно попробует их вырезать в рамках количества клипов")
         form.addRow("Моменты вручную (необязательно)",self.hints)
+        from ...processing.highlights import GAME_PROFILES
+        self.game = QComboBox()
+        for key,(label,_) in GAME_PROFILES.items(): self.game.addItem(label,key)
+        form.addRow("Игра",self.game)
+        self.editor_prompt = QLineEdit()
+        self.editor_prompt.setMaxLength(1200)
+        self.editor_prompt.setPlaceholderText("Например: сделай нарезку с моими фейлами")
+        self.editor_prompt.setToolTip("Необязательно. Запускает локальный AI-поиск по запросу; если совпадений нет, лишние клипы не создаются. Явное число клипов в промпте заменяет поле количества; без числа используется поле выше.")
+        form.addRow("Что искать (AI-промпт)",self.editor_prompt)
+        self.trim_pauses = QCheckBox("Убирать длинные тихие паузы без речи и движения")
+        self.trim_pauses.setChecked(False)
+        form.addRow("",self.trim_pauses)
         self.refresh()
         form_layout.addLayout(form)
 
@@ -114,6 +129,8 @@ class NewTaskPage(QWidget):
     def _create_job(self) -> None:
         url = self.url_input.text().strip()
         try:
+            from ...processing.highlights import requested_count
+            self.clip_count.setValue(requested_count(self.editor_prompt.text(),self.clip_count.value()))
             job_id = self.job_service.create_job(
                 source_url=url,
                 clip_count=self.clip_count.value(),
@@ -125,12 +142,14 @@ class NewTaskPage(QWidget):
                 moment_type=self.moment_type.currentData(),
                 streamer_profile_id=self.profile.currentData(),
                 hint_times=self.hints.text(),
+                editor_prompt=self.editor_prompt.text(), game_profile=self.game.currentData(), trim_pauses=self.trim_pauses.isChecked(),
             )
         except ValueError as exc:
             QMessageBox.warning(self, "Проверь ссылку", str(exc))
             return
         self.url_input.clear()
         self.hints.clear()
+        self.editor_prompt.clear()
         QMessageBox.information(
             self,
             "Задача добавлена",

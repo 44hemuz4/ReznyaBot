@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import logging
+from time import monotonic
+import psutil
+import threading
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QPixmap, QIcon
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QStackedWidget, QVBoxLayout, QWidget, QMenu,
 )
 
 from .. import APP_NAME, __version__
@@ -68,6 +71,15 @@ class MainWindow(QMainWindow):
         self.worker: ClipProcessingWorker | None = None
         self.run_queue_requested = False
         self.last_worker_message = ""
+        self._exit_requested=False
+        self._game_wait=False
+        self._started_at=monotonic()
+        self._active_progress=0
+        self._progress_anchor=None
+        self._active_stage="Нет активной обработки"
+        self._game_paused_job=None
+        self._gpu_metrics="GPU —"
+        self._gpu_poll=None
 
         self.setWindowTitle(f"{APP_NAME} · {__version__}")
         self.setWindowIcon(QIcon(str(ICON_PATH)))
@@ -171,7 +183,7 @@ class MainWindow(QMainWindow):
         self.dashboard = DashboardPage(database, config)
         self.new_task = NewTaskPage(self.job_service, config)
         self.queue = QueuePage(self.job_service)
-        self.clips = ClipsPage(self.clip_service)
+        self.clips = ClipsPage(self.clip_service,config)
         self.publishing = PublishingPage(self.clip_service, lambda: self.run_queue_requested or bool(self.worker and self.worker.isRunning()), config=config)
         self.library = LibraryPage(config, self.library_service)
         self.streamers = StreamersPage(database)
@@ -213,9 +225,22 @@ class MainWindow(QMainWindow):
         self.queue.changed.connect(self._refresh_summary_pages)
         self.queue.start_queue_requested.connect(self._start_queue)
         self.queue.stop_processing_requested.connect(self._stop_current_job)
+        self.queue.pause_processing_requested.connect(self._pause_current_job)
         self.settings.settings_saved.connect(self._refresh_summary_pages)
         self.settings.theme_changed.connect(self._apply_theme)
         self.notifier = JobNotifier(self, config)
+        menu=QMenu(self)
+        menu.addAction("Открыть",self.notifier._restore)
+        menu.addAction("Пауза",self._pause_current_job)
+        menu.addAction("Продолжить очередь",self._start_queue)
+        menu.addSeparator()
+        menu.addAction("Выйти",self._exit_application)
+        self.notifier.tray.setContextMenu(menu)
+        self._monitor_timer=QTimer(self)
+        self._monitor_timer.setInterval(5000)
+        self._monitor_timer.timeout.connect(self._monitor_work)
+        self._monitor_timer.start()
+        self.settings.busy_check=lambda: bool(self.worker and self.worker.isRunning()) or self.publishing.preview_running()
         self.settings.notifications_changed.connect(self.notifier.sync_enabled)
         self.settings.notification_test_requested.connect(self._test_notification)
 
@@ -281,18 +306,80 @@ class MainWindow(QMainWindow):
         self.show_page("queue")
         self.statusBar().showMessage(f"Задание добавлено в очередь · {job_id[:8]}", 6000)
 
+    def _game_running(self):
+        if not self.config.get("game_pause",False): return False
+        names={n.strip().casefold() for n in self.config.get("game_processes","").split(",") if n.strip()}
+        try:
+            return any(str(p.info.get("name") or "").casefold() in names for p in psutil.process_iter(["name"]))
+        except (psutil.Error,OSError): return False
+
+    def _monitor_work(self):
+        active=bool(self.worker and self.worker.isRunning())
+        game=self._game_running()
+        if game and active and not self.worker.cancel_event.is_set():
+            self._game_wait=True
+            self._game_paused_job=self.worker.job_id
+            self._pause_current_job(automatic=True)
+        if self._game_wait and not game and not active and not self.publishing.preview_running():
+            self._game_wait=False
+            paused=self._game_paused_job; self._game_paused_job=None
+            if paused: self.job_service.resume_paused(paused)
+            else: self.job_service.resume_paused()
+            self.run_queue_requested=True; self._start_next_job()
+        if active:
+            if self._gpu_poll is None or not self._gpu_poll.is_alive():
+                def poll_gpu():
+                    from ..hardware import get_gpu_info
+                    g=get_gpu_info()
+                    self._gpu_metrics=f"GPU {g.get('utilization','—')}% · VRAM {g.get('memory','—')}" if g.get("available")=="yes" else "GPU —"
+                self._gpu_poll=threading.Thread(target=poll_gpu,daemon=True); self._gpu_poll.start()
+            elapsed=int(monotonic()-self._started_at)
+            ram=psutil.virtual_memory()
+            msg=f"Прошло {elapsed//60:02}:{elapsed%60:02} · CPU {psutil.cpu_percent():.0f}% · RAM {(ram.total-ram.available)/1024**3:.1f} ГБ · {self._gpu_metrics}"
+            if self._progress_anchor:
+                t,p=self._progress_anchor
+                dt=monotonic()-t; dp=self._active_progress-p
+                if dt>=60 and dp>=4 and self._active_progress<100:
+                    remaining=(100-self._active_progress)*dt/dp
+                    msg+=f" · до конца грубо ~{max(1,round(remaining/60))} мин"
+                else: msg+=" · до конца: расчёт…"
+            self.queue.active_progress(self._active_progress,self._active_stage,msg)
+            self.notifier.tray.setToolTip(f"РезняБот · {self._active_progress}% · {self._active_stage}"[:120])
+        else:
+            self.notifier.tray.setToolTip("РезняБот · ожидание игры" if self._game_wait else "РезняБот")
+
+    def _pause_current_job(self, automatic=False):
+        if not automatic: self._game_wait=False; self._game_paused_job=None
+        if not self.worker or not self.worker.isRunning(): return
+        self.run_queue_requested=False
+        self.worker.pause()
+        self.queue.pause_button.setEnabled(False)
+        self.statusBar().showMessage("Игровой режим: сохраняю прогресс…" if automatic else "Пауза: сохраняю прогресс…")
+
+    def _exit_application(self):
+        self._exit_requested=True
+        self.close()
+        self._exit_requested=False
+
     def _start_queue(self) -> None:
+        if self._game_running():
+            self._game_wait=True; self.statusBar().showMessage("Игровой режим: очередь продолжится после выхода из игры.")
+            return
         if self.publishing.preview_running():
             self.statusBar().showMessage("Сначала дождись завершения генерации превью или останови её", 6000)
             return
         if self.worker and self.worker.isRunning():
             self.statusBar().showMessage("Обработка уже запущена", 4000)
             return
+        self.job_service.resume_paused()
         self.run_queue_requested = True
         self._start_next_job()
 
     def _start_next_job(self) -> None:
         if not self.run_queue_requested or (self.worker and self.worker.isRunning()):
+            return
+        if self._game_running():
+            self.run_queue_requested=False; self._game_wait=True; self.queue.set_processing(False)
             return
         job = self.job_service.next_queued_job()
         if not job:
@@ -304,6 +391,8 @@ class MainWindow(QMainWindow):
 
         logger.info("Starting job %s", job["id"])
         self.queue.set_processing(True)
+        self._started_at=monotonic()
+        self._active_progress=0; self._progress_anchor=None
         self.worker = ClipProcessingWorker(job["id"], self.config)
         self.worker.progress_changed.connect(self._on_job_progress)
         self.worker.clip_created.connect(lambda _clip: self._refresh_clip_pages())
@@ -316,6 +405,11 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Обработка задания {job['id'][:8]} · {job['source'].upper()}")
 
     def _on_job_progress(self, _job_id: str, progress: int, stage: str) -> None:
+        now=monotonic()
+        if self._progress_anchor is None or progress<self._active_progress or (progress-self._active_progress>=20 and now-self._progress_anchor[0]<10):
+            self._progress_anchor=(now,progress)
+        self._active_progress=progress; self._active_stage=stage
+        self.queue.active_progress(progress,stage)
         self.statusBar().showMessage(f"{stage} · {progress}%")
         self.queue.refresh()
 
@@ -336,7 +430,7 @@ class MainWindow(QMainWindow):
         self.notifier.failed(job_id)
 
     def _on_job_cancelled(self, job_id: str) -> None:
-        self.last_worker_message = f"Обработка задания {job_id[:8]} отменена."
+        self.last_worker_message = f"Задание {job_id[:8]} на паузе." if self.worker and self.worker.pause_requested else f"Обработка задания {job_id[:8]} отменена."
         self.run_queue_requested = False
 
     def _on_worker_finished(self) -> None:
@@ -344,6 +438,7 @@ class MainWindow(QMainWindow):
         if worker is not None:
             worker.deleteLater()
         self.worker = None
+        self.queue.active_progress(self._active_progress,self.last_worker_message or "Нет активной обработки")
         self.queue.refresh()
         self.dashboard.refresh()
         self.clips.refresh()
@@ -451,6 +546,12 @@ class MainWindow(QMainWindow):
         self.library.refresh()
 
     def closeEvent(self, event) -> None:
+        if not self._exit_requested and self.config.get("close_to_tray",True) and self.notifier.tray.isSystemTrayAvailable():
+            self.notifier.tray.show()
+            self.clips.deactivate()
+            self.hide()
+            event.ignore()
+            return
         if self.updates.task and self.updates.task.isRunning():
             QMessageBox.information(self, "Обновления", "Дождись завершения проверки или загрузки.")
             event.ignore()
@@ -469,13 +570,13 @@ class MainWindow(QMainWindow):
             answer = QMessageBox.question(
                 self,
                 "Обработка ещё выполняется",
-                "Остановить текущее задание и закрыть РезняБот? Если Whisper сейчас распознаёт речь, остановка произойдёт после текущего этапа.",
+                "Поставить текущее задание на паузу и закрыть РезняБот? Продолжишь в очереди после запуска.",
             )
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
             self.run_queue_requested = False
-            self.worker.cancel()
+            self.worker.pause()
             self.statusBar().showMessage("Ожидаю безопасного завершения фоновой задачи…")
             if not self.worker.wait(60_000):
                 QMessageBox.warning(
@@ -485,5 +586,6 @@ class MainWindow(QMainWindow):
                 )
                 event.ignore()
                 return
+        self.notifier.tray.hide()
         event.accept()
 

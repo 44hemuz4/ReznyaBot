@@ -8,7 +8,7 @@ from typing import Any
 from .paths import DATABASE_FILE
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 class Database:
@@ -95,6 +95,9 @@ class Database:
                 "moment_type": "TEXT NOT NULL DEFAULT 'all'",
                 "streamer_profile_id": "TEXT NOT NULL DEFAULT ''",
                 "hint_times": "TEXT NOT NULL DEFAULT '[]'",
+                "editor_prompt": "TEXT NOT NULL DEFAULT ''",
+                "game_profile": "TEXT NOT NULL DEFAULT ''",
+                "trim_pauses": "INTEGER NOT NULL DEFAULT 0",
             }
             for name, definition in job_migrations.items():
                 if name not in job_columns:
@@ -136,6 +139,9 @@ class Database:
                     ON feedback(clip_id) WHERE clip_id IS NOT NULL;
                 """
             )
+            clip_columns = self._columns(connection, "clips")
+            if "published" not in clip_columns:
+                connection.execute("ALTER TABLE clips ADD COLUMN published INTEGER NOT NULL DEFAULT 0")
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def execute(self, query: str, parameters: tuple[Any, ...] = ()) -> int:

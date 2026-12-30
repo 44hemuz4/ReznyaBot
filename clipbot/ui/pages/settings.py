@@ -63,6 +63,60 @@ class SettingsPage(QWidget):
         self.notification_test.clicked.connect(lambda _checked=False: self.notification_test_requested.emit())
         self.notifications_check.toggled.connect(self._save_notifications)
         content_layout.addWidget(notifications)
+        comfort, comfort_layout=panel("Работа в фоне и игровой режим",self)
+        tray=QCheckBox("При закрытии окна сворачивать в системный трей")
+        tray.setChecked(bool(config.get("close_to_tray",True)))
+        def tray_changed(value):
+            config.set("close_to_tray",value); self.notifications_changed.emit()
+        tray.toggled.connect(tray_changed)
+        comfort_layout.addWidget(tray)
+        game=QCheckBox("Автоматически ставить обработку на паузу в игре")
+        game.setChecked(bool(config.get("game_pause",False)))
+        game.toggled.connect(lambda checked:config.set("game_pause",checked))
+        comfort_layout.addWidget(game)
+        processes=QLineEdit(str(config.get("game_processes","")))
+        processes.setPlaceholderText("dota2.exe, cs2.exe")
+        processes.editingFinished.connect(lambda:config.set("game_processes",processes.text()))
+        comfort_layout.addWidget(muted_label("Имена процессов через запятую (см. Диспетчер задач). Пауза срабатывает на ближайшей безопасной точке."))
+        comfort_layout.addWidget(processes)
+        content_layout.addWidget(comfort)
+        models, models_layout=panel("Менеджер нейросетей",self)
+        self.busy_check=lambda: True
+        from ...paths import MODELS_DIR
+        from ...services.model_manager import model_groups, remove_model_group
+        self.model_group=QComboBox()
+        self.model_sizes=QLabel()
+        self.model_sizes.setWordWrap(True)
+        def refresh_models():
+            current=self.model_group.currentData()
+            self.model_group.clear(); lines=[]
+            for key,label,size in model_groups(MODELS_DIR):
+                self.model_group.addItem(label,key)
+                lines.append(f"{label}: {size/1024**3:.2f} ГБ" if size else f"{label}: не загружено")
+            self.model_group.setCurrentIndex(max(0,self.model_group.findData(current)))
+            self.model_sizes.setText("\n".join(lines))
+        refresh_btn=QPushButton("Проверить скачанные модели")
+        refresh_btn.clicked.connect(refresh_models)
+        delete_btn=QPushButton("Удалить выбранную группу моделей")
+        def delete_models():
+            if self.busy_check():
+                QMessageBox.information(self,"Модели","Сначала останови нарезку и генерацию превью."); return
+            if QMessageBox.question(self,"Удаление моделей","Удалить только выбранный локальный кеш? При необходимости он скачается снова.")!=QMessageBox.StandardButton.Yes: return
+            if self.busy_check():
+                QMessageBox.information(self,"Модели","Началась обработка; удаление отменено."); return
+            try: remove_model_group(MODELS_DIR,self.model_group.currentData())
+            except (OSError,ValueError) as exc: QMessageBox.warning(self,"Не удалось удалить",str(exc))
+            refresh_models()
+        delete_btn.clicked.connect(delete_models)
+        yamnet=QCheckBox("YAMNet · распознавание смеха и криков (около 15 МБ)")
+        yamnet.setChecked(bool(config.get("yamnet_enabled",True)))
+        yamnet.toggled.connect(lambda checked:config.set("yamnet_enabled",checked))
+        models_layout.addWidget(yamnet)
+        models_layout.addWidget(muted_label("Модели загружаются автоматически по необходимости. Ollama не требует ручного чата. При выключенной или недоступной YAMNet используются приблизительные признаки."))
+        models_layout.addWidget(self.model_sizes); models_layout.addWidget(self.model_group)
+        models_layout.addWidget(refresh_btn); models_layout.addWidget(delete_btn)
+        refresh_models()
+        content_layout.addWidget(models)
 
         hardware, hardware_layout = panel("Автоподбор моделей", self)
         self.hardware_label = muted_label(str(config.get("hardware_summary", "Профиль не определён")))

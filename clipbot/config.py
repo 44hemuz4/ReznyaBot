@@ -18,6 +18,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "layout_v028": True,
     "theme": "dark",  # dark | light
     "desktop_notifications": True,
+    "close_to_tray": True,
+    "game_pause": False,
+    "game_processes": "dota2.exe, cs2.exe, minecraft.windows.exe",
+    "feed_repeat": False,
+    "yamnet_enabled": True,
     "cookies_file": "",
     "whisper_model_default": "base",
     # Number of HLS/DASH fragments yt-dlp downloads in parallel.

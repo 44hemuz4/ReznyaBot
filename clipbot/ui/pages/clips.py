@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtWidgets import (
-    QFileDialog, QInputDialog,
+    QFileDialog, QInputDialog, QComboBox, QLineEdit, QPushButton, QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -114,9 +114,12 @@ class ClipsPage(QWidget):
 
     feedback_saved = Signal()
 
-    def __init__(self, clip_service: ClipService) -> None:
+    def __init__(self, clip_service: ClipService, config=None) -> None:
         super().__init__()
         self.clip_service = clip_service
+        self.config = config
+        self._restore_id = config.get("last_feed_clip","") if config else ""
+        self._search_timer=QTimer(self); self._search_timer.setSingleShot(True); self._search_timer.setInterval(250)
         self.clips: list[dict] = []
         self.current_index = -1
         self._loaded_clip_id: str | None = None
@@ -148,6 +151,25 @@ class ClipsPage(QWidget):
         self.navigation_hint.setObjectName("FeedHint")
         header.addWidget(self.navigation_hint)
         root.addLayout(header)
+        filters=QHBoxLayout()
+        self.filter=QComboBox()
+        for label,key in [("Все","all"),("Новые","new"),("Лайкнутые","liked"),("Дизлайкнутые","disliked"),("Готовые к публикации","ready"),("Опубликованные","published")]:
+            self.filter.addItem(label,key)
+        self.sort=QComboBox()
+        for label,key in [("Сначала новые","date"),("По потенциалу","potential"),("По AI-оценке","score"),("По длительности","duration")]: self.sort.addItem(label,key)
+        self.search=QLineEdit(); self.search.setPlaceholderText("Поиск по названию, речи, стриму")
+        self.repeat=QCheckBox("Повтор")
+        self.repeat.setChecked(bool(config and config.get("feed_repeat",False)))
+        export=QPushButton("Экспорт лайкнутых")
+        for w in (self.filter,self.sort,self.search): filters.addWidget(w)
+        root.addLayout(filters)
+        extra=QHBoxLayout(); extra.addStretch(1); extra.addWidget(self.repeat); extra.addWidget(export); root.addLayout(extra)
+        self.filter.currentIndexChanged.connect(self.refresh)
+        self.sort.currentIndexChanged.connect(self.refresh)
+        self._search_timer.timeout.connect(self.refresh)
+        self.search.textChanged.connect(lambda _: self._search_timer.start())
+        self.repeat.toggled.connect(lambda checked: config.set("feed_repeat",checked) if config else None)
+        export.clicked.connect(self._export_liked)
 
         self.feed_body = QWidget(self)
         # Do not let the previous fixed player size prevent shrinking the window.
@@ -189,6 +211,12 @@ class ClipsPage(QWidget):
         info_layout.addSpacing(5)
         info_layout.addWidget(self.clip_score)
         info_layout.addWidget(self.rating_label)
+        self.publish_button=QPushButton("Отметить опубликованным")
+        self.publish_button.clicked.connect(self._toggle_published)
+        self.undo_button=QPushButton("Убрать оценку")
+        self.undo_button.clicked.connect(self._undo_rating)
+        info_layout.addWidget(self.publish_button)
+        info_layout.addWidget(self.undo_button)
         info_layout.addSpacing(12)
         info_layout.addWidget(self.info_tip)
         info_layout.addStretch(1)
@@ -329,7 +357,7 @@ class ClipsPage(QWidget):
 
     def _resize_feed(self) -> None:
         # Fit to both available dimensions, not a hardcoded 700px ceiling.
-        geometry = feed_geometry(self.width(), self.height())
+        geometry = feed_geometry(self.width(), self.height()-80)
         self.info_panel.setFixedWidth(geometry.info_width)
         self.action_rail.setFixedWidth(geometry.rail_width)
         self.video_surface.setFixedSize(geometry.stage_width, geometry.stage_height)
@@ -367,12 +395,15 @@ class ClipsPage(QWidget):
         self._loaded_clip_id = None
 
     def refresh(self) -> None:
-        previous_id = self.current_clip_id()
+        previous_id = self.current_clip_id() or self._restore_id
         self.clips = [
             clip
-            for clip in self.clip_service.list_clips()
-            if Path(clip["file_path"]).is_file()
+            for clip in self.clip_service.list_clips(limit=1000000)
+            if Path(clip["file_path"]).is_file() and self._matches(clip)
         ]
+        key=self.sort.currentData()
+        if key=="potential": self.clips.sort(key=lambda c:self._potential(c),reverse=True)
+        elif key in ("score","duration"): self.clips.sort(key=lambda c:float(c.get(key) or 0),reverse=True)
         self.counter_label.setText(f"{len(self.clips)} клипов")
         if not self.clips:
             self.current_index = -1
@@ -394,6 +425,7 @@ class ClipsPage(QWidget):
             0,
         )
         self._show_index(target_index, autoplay=False)
+        self._restore_id=""
 
     def current_clip_id(self) -> str | None:
         if 0 <= self.current_index < len(self.clips):
@@ -426,6 +458,8 @@ class ClipsPage(QWidget):
         self.current_index = index
         clip = self.clips[self.current_index]
         clip_id = str(clip["id"])
+        if self.config and self.config.get("last_feed_clip")!=clip_id: self.config.set("last_feed_clip",clip_id)
+        self.publish_button.setText("Снять отметку публикации" if clip.get("published") else "Отметить опубликованным")
 
         source = str(clip.get("source") or "video").upper()
         start = float(clip["start_sec"])
@@ -443,6 +477,8 @@ class ClipsPage(QWidget):
         )
         try: features=json.loads(clip.get("features_json") or "{}")
         except (ValueError,TypeError): features={}
+        if "audience_potential" in features:
+            self.clip_score.setText(self.clip_score.text()+f"\nПотенциал · {self._potential(clip):.0f}/100 (оценка, не прогноз)")
         if features.get("reason"):
             self.clip_score.setText(self.clip_score.text()+" · AI")
             self.clip_score.setToolTip(features["reason"])
@@ -459,7 +495,7 @@ class ClipsPage(QWidget):
             self._loaded_clip_id = clip_id
         if self.player and autoplay:
             self.player.play()
-        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        if autoplay: self.setFocus(Qt.FocusReason.OtherFocusReason)
 
     @staticmethod
     def _timecode(seconds: float) -> str:
@@ -486,6 +522,8 @@ class ClipsPage(QWidget):
     def _media_status_changed(self, status) -> None:
         if not self.player or status != QMediaPlayer.MediaStatus.EndOfMedia:
             return
+        if self.repeat.isChecked():
+            self.player.setPosition(0); self.player.play(); return
         if self.current_index + 1 < len(self.clips):
             self._show_index(self.current_index + 1, autoplay=True)
 
@@ -523,6 +561,8 @@ class ClipsPage(QWidget):
             return
         self._update_rating_label(clip_id)
         self.feedback_saved.emit()
+        if self.filter.currentData()!="all": self.refresh()
+        else: self.clips[self.current_index]["rating"]=rating
 
     def _update_rating_label(self, clip_id: str) -> None:
         feedback = self.clip_service.feedback_for_clip(clip_id)
@@ -544,6 +584,47 @@ class ClipsPage(QWidget):
         button.setProperty("active", "true" if active else "false")
         button.style().unpolish(button)
         button.style().polish(button)
+
+    def _potential(self,clip):
+        try: return float(json.loads(clip.get("features_json") or "{}").get("audience_potential",0))
+        except (ValueError,TypeError): return 0.
+
+    def _matches(self,c):
+        f=self.filter.currentData()
+        rating=int(c.get("rating") or 0)
+        if f=="new" and rating!=0: return False
+        if f=="liked" and rating!=1: return False
+        if f=="disliked" and rating!=-1: return False
+        if f=="ready" and (rating!=1 or c.get("published")): return False
+        if f=="published" and not c.get("published"): return False
+        term=self.search.text().strip().casefold()
+        return not term or term in " ".join(str(c.get(k) or "") for k in ("title","transcript","source_url","source")).casefold()
+
+    def _undo_rating(self):
+        cid=self.current_clip_id()
+        if cid:
+            self.clip_service.clear_feedback(cid)
+            self.feedback_saved.emit()
+            self.refresh()
+
+    def _toggle_published(self):
+        cid=self.current_clip_id()
+        if cid:
+            clip=self.clip_service.get_clip(cid)
+            self.clip_service.set_published(cid,not bool(clip.get("published")))
+            self.refresh()
+
+    def _export_liked(self):
+        folder=QFileDialog.getExistingDirectory(self,"Куда сохранить лайкнутые клипы")
+        if not folder: return
+        copied=skipped=failed=0
+        for c in self.clip_service.list_clips(limit=1000000):
+            if c.get("rating")!=1: continue
+            src=Path(c["file_path"]); dst=Path(folder)/src.name
+            if dst.exists(): skipped+=1; continue
+            try: shutil.copy2(src,dst); copied+=1
+            except OSError: failed+=1
+        QMessageBox.information(self,"Экспорт",f"Скопировано: {copied} · Уже есть: {skipped} · Ошибок: {failed}")
 
     def _download_clip(self) -> None:
         clip_id = self.current_clip_id()

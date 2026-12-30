@@ -74,7 +74,7 @@ class WhisperAudioTests(unittest.TestCase):
 
     def test_worker_uses_new_pcm_route(self):
         worker = (Path(__file__).parents[1] / "clipbot/processing/clip_worker.py").read_text(encoding="utf-8")
-        self.assertIn("transcribe_wav(model, wav_path, self._check_cancelled)", worker)
+        self.assertIn("transcribe_chunks(model,wav_path", worker)
         self.assertNotIn("model.transcribe(", worker)
 
 

@@ -13,7 +13,7 @@ class FeedLayoutTests(unittest.TestCase):
         self.assertIn('"FeedLikeButton"', source)
         self.assertIn('"FeedDislikeButton"', source)
         self.assertIn('"FeedDownloadButton"', source)
-        self.assertIn("geometry = feed_geometry(self.width(), self.height())", source)
+        self.assertIn("geometry = feed_geometry(self.width(), self.height()-80)", source)
 
     def test_feed_supports_wheel_swipe_and_keyboard_navigation(self):
         source = (ROOT / "clipbot/ui/pages/clips.py").read_text(encoding="utf-8")
@@ -30,7 +30,8 @@ class FeedLayoutTests(unittest.TestCase):
 
     def test_old_dropdown_selector_is_removed(self):
         source = (ROOT / "clipbot/ui/pages/clips.py").read_text(encoding="utf-8")
-        self.assertNotIn("QComboBox", source)
+        self.assertIn("self.filter=QComboBox()", source)
+        self.assertIn("self.sort=QComboBox()", source)
         self.assertNotIn("clip_selector", source)
 
     def test_application_version_matches_release(self):

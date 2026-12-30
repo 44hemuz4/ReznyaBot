@@ -26,7 +26,7 @@ class JobNotifier(QObject):
         self.sync_enabled()
 
     def sync_enabled(self):
-        if self.config.get("desktop_notifications", True) and self.tray.isSystemTrayAvailable():
+        if (self.config.get("desktop_notifications", True) or self.config.get("close_to_tray",False)) and self.tray.isSystemTrayAvailable():
             self.tray.show()
         else:
             self.tray.hide()

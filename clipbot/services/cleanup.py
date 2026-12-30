@@ -73,8 +73,8 @@ class CleanupService:
 
     @staticmethod
     def _ensure_idle(connection):
-        if connection.execute("SELECT 1 FROM jobs WHERE status='running' LIMIT 1").fetchone():
-            raise RuntimeError("Сначала останови обработку очереди и дождись её завершения.")
+        if connection.execute("SELECT 1 FROM jobs WHERE status IN ('running','paused') LIMIT 1").fetchone():
+            raise RuntimeError("Сначала останови очередь и заверши или отмени приостановленные задачи: иначе очистка уничтожит сохранённый прогресс.")
 
     def _add_file(self, plan, path):
         if path in plan.liked_paths:

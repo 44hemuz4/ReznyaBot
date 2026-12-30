@@ -13,10 +13,13 @@ class ClipService:
 
     def add_clip(self, clip: dict) -> None:
         self.database.execute(
-            """INSERT OR REPLACE INTO clips (
+            """INSERT INTO clips (
                 id, job_id, file_path, title, start_sec, end_sec, duration,
                 score, transcript, features_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET file_path=excluded.file_path,title=excluded.title,
+              start_sec=excluded.start_sec,end_sec=excluded.end_sec,duration=excluded.duration,
+              score=excluded.score,transcript=excluded.transcript,features_json=excluded.features_json""",
             (
                 clip["id"], clip["job_id"], clip["file_path"], clip["title"],
                 float(clip["start_sec"]), float(clip["end_sec"]), float(clip["duration"]),
@@ -28,8 +31,9 @@ class ClipService:
 
     def list_clips(self, limit: int = 1000) -> list[dict]:
         return self.database.fetch_all(
-            """SELECT clips.*, jobs.source, jobs.source_url
+            """SELECT clips.*, jobs.source, jobs.source_url, COALESCE(feedback.rating,0) AS rating
                FROM clips JOIN jobs ON jobs.id=clips.job_id
+               LEFT JOIN feedback ON feedback.clip_id=clips.id
                ORDER BY clips.created_at DESC LIMIT ?""",
             (limit,),
         )
@@ -67,6 +71,12 @@ class ClipService:
         return self.database.fetch_one(
             "SELECT rating, reason FROM feedback WHERE clip_id=?", (clip_id,)
         )
+
+    def clear_feedback(self, clip_id):
+        self.database.execute("DELETE FROM feedback WHERE clip_id=?", (clip_id,))
+
+    def set_published(self, clip_id, published):
+        self.database.execute("UPDATE clips SET published=? WHERE id=?", (int(bool(published)),clip_id))
 
     def statistics(self) -> dict[str, int]:
         row = self.database.fetch_one(

@@ -34,7 +34,7 @@ def get_gpu_info() -> dict[str, str]:
         result = subprocess.run(
             [
                 executable,
-                "--query-gpu=name,memory.total,memory.free,driver_version",
+                "--query-gpu=name,memory.total,memory.free,driver_version,utilization.gpu",
                 "--format=csv,noheader,nounits",
             ],
             capture_output=True,
@@ -57,6 +57,7 @@ def get_gpu_info() -> dict[str, str]:
             "driver": parts[3],
             "memory_total_mib": parts[1],
             "memory_free_mib": parts[2],
+            "utilization": parts[4] if len(parts)>4 else "—",
         }
     except (OSError, subprocess.SubprocessError, ValueError):
         return {"available": "no", "name": "Не удалось прочитать данные GPU", "memory": "—", "driver": "—"}

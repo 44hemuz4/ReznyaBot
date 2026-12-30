@@ -455,5 +455,6 @@ class PublishingPage(QWidget):
         if QMessageBox.question(self,'YouTube',f'Загрузить {title} ({privacy})?')!=QMessageBox.StandardButton.Yes:return
         def done(vid):
             self.status.setText('Загружено: https://youtu.be/'+vid)
+            self.service.set_published(c['id'],True)
             with (DATA_DIR/'publication_history.jsonl').open('a',encoding='utf-8') as f: f.write(json.dumps({'clip_id':c['id'],'video_id':vid,'date':datetime.now().isoformat()},ensure_ascii=False)+'\n')
         self.run_task(lambda:upload_youtube(path,title,desc,privacy),done)

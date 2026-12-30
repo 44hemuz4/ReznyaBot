@@ -23,6 +23,9 @@ class JobService:
         moment_type: str = "all",
         streamer_profile_id: str = "",
         hint_times: str = "",
+        editor_prompt: str = "",
+        game_profile: str = "",
+        trim_pauses: bool = False,
     ) -> str:
         from pathlib import Path
         candidate=Path(source_url)
@@ -41,16 +44,21 @@ class JobService:
         import json
         if moment_type not in {"all","funny","epic","emotional","other"}: raise ValueError("Неизвестный тип момента")
         hints=parse_hint_times(hint_times)
+        from ..processing.highlights import GAME_PROFILES, requested_count
+        editor_prompt = editor_prompt.strip()
+        clip_count=requested_count(editor_prompt,clip_count)
+        if len(editor_prompt)>1200: raise ValueError("Промпт: максимум 1200 символов.")
+        if game_profile not in GAME_PROFILES: raise ValueError("Неизвестный игровой профиль.")
         now = datetime.now().astimezone().isoformat(timespec="seconds")
         job_id = uuid4().hex
         self.database.execute(
             """INSERT INTO jobs (
                 id, source_url, source, status, clip_count, clip_duration,
-                aspect_ratio, quality, created_at, updated_at, whisper_model, keep_source, moment_type, streamer_profile_id, hint_times
-            ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                aspect_ratio, quality, created_at, updated_at, whisper_model, keep_source, moment_type, streamer_profile_id, hint_times, editor_prompt, game_profile, trim_pauses
+            ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 job_id, source_url.strip(), source, int(clip_count), int(clip_duration),
-                aspect_ratio, quality, now, now, whisper_model, int(keep_source), moment_type, streamer_profile_id, json.dumps(hints),
+                aspect_ratio, quality, now, now, whisper_model, int(keep_source), moment_type, streamer_profile_id, json.dumps(hints), editor_prompt, game_profile, int(trim_pauses),
             ),
         )
         return job_id
@@ -106,7 +114,7 @@ class JobService:
         now = datetime.now().astimezone().isoformat(timespec="seconds")
         changed = self.database.execute(
             """UPDATE jobs SET status='cancelled', stage='Отменено', updated_at=?
-               WHERE id=? AND status='queued'""",
+               WHERE id=? AND status IN ('queued','paused')""",
             (now, job_id),
         )
         return changed > 0
@@ -116,7 +124,7 @@ class JobService:
         now = datetime.now().astimezone().isoformat(timespec="seconds")
         changed = self.database.execute(
             """UPDATE jobs SET status='queued', progress=0, stage='Повторно поставлено в очередь',
-               error=NULL, updated_at=? WHERE id=? AND status IN ('cancelled', 'failed')""",
+               error=NULL, updated_at=? WHERE id=? AND status IN ('cancelled', 'failed', 'paused')""",
             (now, job_id),
         )
         return changed > 0
@@ -130,7 +138,7 @@ class JobService:
             job = connection.execute(
                 "SELECT status FROM jobs WHERE id=?", (job_id,)
             ).fetchone()
-            if not job or job["status"] not in {"cancelled", "failed"}:
+            if not job or job["status"] not in {"cancelled", "failed", "paused"}:
                 return False
             clip_paths = [
                 dict(row) for row in connection.execute(
@@ -139,7 +147,7 @@ class JobService:
             ]
             connection.execute("DELETE FROM feedback WHERE job_id=?", (job_id,))
             cursor = connection.execute(
-                "DELETE FROM jobs WHERE id=? AND status IN ('cancelled', 'failed')",
+                "DELETE FROM jobs WHERE id=? AND status IN ('cancelled', 'failed', 'paused')",
                 (job_id,),
             )
             changed = cursor.rowcount
@@ -152,6 +160,10 @@ class JobService:
                     # DB cleanup succeeds; a file that cannot be removed remains visible in the output folder.
                     pass
         return changed > 0
+
+    def resume_paused(self, job_id=None):
+        sql="UPDATE jobs SET status='queued', stage='Продолжение с сохранённого этапа' WHERE status='paused'"
+        return self.database.execute(sql+" AND id=?", (job_id,)) if job_id else self.database.execute(sql)
 
     def counts(self) -> dict[str, int]:
         rows = self.database.fetch_all(
