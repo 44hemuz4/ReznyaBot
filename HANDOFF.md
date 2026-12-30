@@ -7,3 +7,5 @@ New modules: processing/{visual,smart_candidates,local_ai,subtitles}.py; service
 0.3.1: русские кнопки диалога обновления. 0.3.2: Windows ICO, AppUserModelID ReznyaBot.Desktop, scripts/create_shortcut.ps1 + launch.vbs (ярлык автоматически создаётся при запуске), встроенная панель журналов; START.bat сохранён как аварийный запуск. Проверить на Windows и сообщить об ошибках из журнала.
 
 0.3.3: QSystemTrayIcon notifications (job completed/failed; click opens clips/queue), enabled by default via desktop_notifications; test button in Settings. Windows delivery depends on OS notifications and needs user verification.
+
+Правило релизов: перед изменением VERSION добавлять краткий патчноут на русском в CHANGELOG.md (добавлено/изменено/исправлено). GitHub Actions публикует раздел соответствующей версии как описание релиза. README актуализируется вместе с функционалом.

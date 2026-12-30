@@ -37,6 +37,17 @@ jobs:
           version=$(tr -d '\r\n' < VERSION)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           tag="v$version"
+          notes=$(mktemp)
+          trap 'rm -f "$notes"' EXIT
+          awk -v version="$version" '
+            index($0, "## [" version "]") == 1 { found=1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > "$notes"
+          if ! grep -q '[^[:space:]]' "$notes"; then
+            echo "Missing changelog entry for $version" >&2
+            exit 1
+          fi
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             test "$GITHUB_REF_NAME" = "$tag"
           fi
@@ -48,6 +59,7 @@ jobs:
           sha256sum "$name" > "$name.sha256"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "$name" "$name.sha256" --clobber
+            gh release edit "$tag" --notes-file "$notes"
           else
-            gh release create "$tag" "$name" "$name.sha256" --target "$GITHUB_SHA" --generate-notes
+            gh release create "$tag" "$name" "$name.sha256" --target "$GITHUB_SHA" --notes-file "$notes"
           fi
