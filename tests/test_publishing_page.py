@@ -1,16 +1,19 @@
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import tempfile
+import json
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 try:
     from PySide6.QtWidgets import QApplication
     from PySide6.QtGui import QImage
+    from PySide6.QtCore import QEventLoop, QTimer
 except ImportError:
     QApplication = None
 else:
     from clipbot.ui.pages.publishing import PublishingPage
+    from clipbot.services.publication_ai import MetadataResult
 
 
 class FakeService:
@@ -25,6 +28,9 @@ class FakeService:
 
     def get_clip(self, cid):
         return next((c for c in self.clips if c["id"] == cid), None)
+
+    def save_publication_draft(self, cid, draft):
+        self.get_clip(cid)["publication_draft_json"] = json.dumps(draft)
 
     def set_published(self, cid, value):
         self.get_clip(cid)["published"] = int(value)
@@ -78,3 +84,66 @@ class PublishingPageTests(unittest.TestCase):
         self.page.refresh()
         self.assertFalse(self.page.youtube_button.isEnabled())
         self.assertFalse(self.page.tiktok_button.isEnabled())
+
+
+    def test_ai_fills_and_persists_metadata(self):
+        result = MetadataResult(("Клип 1", "Клип 2", "Клип 3"), "Описание момента.", ("#shorts", "#dota"), 3)
+        loop = QEventLoop()
+        self.page.ai_finished.connect(loop.quit)
+        with patch("clipbot.ui.pages.publishing.generate_metadata", return_value=result):
+            self.page.start_ai()
+            QTimer.singleShot(5000, loop.quit)
+            loop.exec()
+        self.assertFalse(self.page.ai_busy)
+        self.assertEqual(self.page.title.text(), "Клип 1")
+        self.assertEqual(self.page.description.toPlainText(), "Описание момента.\n\n#shorts #dota")
+        self.page.select_variant(1)
+        self.page.copy_hashtags()
+        self.assertEqual(self.app.clipboard().text(), "#shorts #dota")
+        self.page._store_draft()
+        reopened = PublishingPage(self.service)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.title.text(), "Клип 2")
+        self.assertEqual(reopened.variants.count(), 3)
+
+    def test_ai_blocks_when_queue_active(self):
+        self.page.can_generate = lambda: False
+        with patch("clipbot.ui.pages.publishing.generate_metadata") as generate:
+            self.page.start_ai()
+        self.assertFalse(self.page.ai_busy)
+        generate.assert_not_called()
+        self.assertIn("паузу", self.page.ai_status.text())
+
+    def test_ai_error_keeps_draft(self):
+        self.page.title.setText("Мой заголовок")
+        self.page.description.setPlainText("Мой текст")
+        loop = QEventLoop()
+        self.page.ai_finished.connect(loop.quit)
+        with patch("clipbot.ui.pages.publishing.generate_metadata", side_effect=ValueError("Ошибка модели")):
+            self.page.start_ai()
+            QTimer.singleShot(5000, loop.quit)
+            loop.exec()
+        self.assertEqual(self.page.title.text(), "Мой заголовок")
+        self.assertEqual(self.page.description.toPlainText(), "Мой текст")
+        self.assertIn("Ошибка модели", self.page.ai_status.text())
+
+
+    def test_ai_cancellation_keeps_draft(self):
+        self.page.title.setText("Мой заголовок")
+        def fake(clip, model, tone, check, report, prior):
+            # Wait cooperatively for cancellation without using a model.
+            import time
+            for _ in range(100):
+                check()
+                time.sleep(.01)
+            return MetadataResult(("Новый",), "Новый текст", ("#shorts",), 0)
+        loop = QEventLoop()
+        self.page.ai_finished.connect(loop.quit)
+        with patch("clipbot.ui.pages.publishing.generate_metadata", side_effect=fake):
+            self.page.start_ai()
+            self.page.cancel_ai()
+            QTimer.singleShot(5000, loop.quit)
+            loop.exec()
+        self.assertFalse(self.page.ai_busy)
+        self.assertEqual(self.page.title.text(), "Мой заголовок")
+        self.assertIn("отменено", self.page.ai_status.text())

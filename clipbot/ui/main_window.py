@@ -184,7 +184,10 @@ class MainWindow(QMainWindow):
         self.new_task = NewTaskPage(self.job_service, config)
         self.queue = QueuePage(self.job_service)
         self.clips = ClipsPage(self.clip_service,config)
-        self.publishing = PublishingPage(self.clip_service, config=config)
+        self.publishing = PublishingPage(self.clip_service, config=config,
+            can_generate=lambda: not (self.run_queue_requested or self._game_wait
+                                      or (self.worker and self.worker.isRunning())))
+        self.publishing.ai_finished.connect(self._start_next_job)
         self.library = LibraryPage(config, self.library_service)
         self.streamers = StreamersPage(database,config)
         self.learning = LearningPage(database)
@@ -365,6 +368,9 @@ class MainWindow(QMainWindow):
         self._exit_requested=False
 
     def _start_queue(self) -> None:
+        if self.publishing.ai_busy:
+            self.statusBar().showMessage("Сначала дождись AI-заполнения в публикации или отмени его.", 6000)
+            return
         if self._game_running():
             self._game_wait=True; self.statusBar().showMessage("Игровой режим: очередь продолжится после выхода из игры.")
             return
@@ -376,7 +382,7 @@ class MainWindow(QMainWindow):
         self._start_next_job()
 
     def _start_next_job(self) -> None:
-        if not self.run_queue_requested or (self.worker and self.worker.isRunning()):
+        if not self.run_queue_requested or (self.worker and self.worker.isRunning()) or self.publishing.ai_busy:
             return
         if self._game_running():
             self.run_queue_requested=False; self._game_wait=True; self.queue.set_processing(False)
@@ -556,8 +562,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Обновления", "Дождись завершения проверки или загрузки.")
             event.ignore()
             return
-        if self.publishing.task and self.publishing.task.isRunning():
-            QMessageBox.information(self, "Публикация", "Дождись завершения операции публикации перед закрытием.")
+        if self.publishing.ai_busy or (self.publishing.task and self.publishing.task.isRunning()):
+            QMessageBox.information(self, "Публикация", "Дождись завершения операции публикации или отмени AI-заполнение перед закрытием.")
             event.ignore()
             return
         if self.worker and self.worker.isRunning():
@@ -580,6 +586,7 @@ class MainWindow(QMainWindow):
                 )
                 event.ignore()
                 return
+        self.publishing._store_draft()
         self.notifier.tray.hide()
         event.accept()
 

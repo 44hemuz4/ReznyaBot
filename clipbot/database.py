@@ -8,7 +8,7 @@ from typing import Any
 from .paths import DATABASE_FILE
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 class Database:
@@ -156,6 +156,8 @@ class Database:
             clip_columns = self._columns(connection, "clips")
             if "published" not in clip_columns:
                 connection.execute("ALTER TABLE clips ADD COLUMN published INTEGER NOT NULL DEFAULT 0")
+            if "publication_draft_json" not in clip_columns:
+                connection.execute("ALTER TABLE clips ADD COLUMN publication_draft_json TEXT NOT NULL DEFAULT '{}'")
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def execute(self, query: str, parameters: tuple[Any, ...] = ()) -> int:

@@ -31,7 +31,7 @@ class ClipService:
 
     def list_clips(self, limit: int = 1000) -> list[dict]:
         return self.database.fetch_all(
-            """SELECT clips.*, jobs.source, jobs.source_url, jobs.streamer_profile_id,
+            """SELECT clips.*, jobs.source, jobs.source_url, jobs.streamer_profile_id, jobs.game_profile,
                COALESCE(streamer_profiles.name,NULLIF(jobs.profile_name,''),'') AS profile_name,
                COALESCE(feedback.rating,0) AS rating
                FROM clips JOIN jobs ON jobs.id=clips.job_id
@@ -43,6 +43,10 @@ class ClipService:
 
     def get_clip(self, clip_id: str) -> dict | None:
         return self.database.fetch_one("SELECT * FROM clips WHERE id=?", (clip_id,))
+
+    def save_publication_draft(self, clip_id, draft):
+        self.database.execute("UPDATE clips SET publication_draft_json=? WHERE id=?",
+                              (json.dumps(draft, ensure_ascii=False), clip_id))
 
     def save_feedback(self, clip_id: str, rating: int, reason: str = "") -> None:
         if rating not in (-1, 1):

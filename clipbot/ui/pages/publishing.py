@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import logging
+from threading import Event
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal, Qt, QUrl
+from PySide6.QtCore import QThread, Signal, Qt, QUrl, QTimer
 from PySide6.QtGui import QPixmap, QImageReader, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QLabel, QPushButton,
@@ -15,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from ...paths import DATA_DIR
 from ...services.publishing import youtube_credentials, upload_youtube
+from ...services.publication_ai import generate_metadata, hashtags_from_text
 from ...services.browser_export import existing_file, open_upload_page, tiktok_caption, UPLOAD_URLS
 from .common import page_heading, panel, muted_label
 
@@ -34,18 +37,49 @@ class Task(QThread):
             self.failed.emit(str(exc))
 
 
+class MetadataCancelled(Exception):
+    pass
+
+
+class MetadataTask(Task):
+    progress = Signal(str)
+
+    def __init__(self, clip, model, tone, prior_titles):
+        super().__init__(lambda: generate_metadata(clip, model, tone, self.check,
+                                                   self.progress.emit, prior_titles))
+        self.cancel_event = Event()
+
+    def check(self):
+        if self.cancel_event.is_set():
+            raise MetadataCancelled("AI-заполнение отменено. Черновик сохранён.")
+
+    def cancel(self):
+        self.cancel_event.set()
+
+
 class PublishingPage(QWidget):
     publication_changed = Signal()
+    ai_finished = Signal()
 
-    def __init__(self, service, config=None):
+    def __init__(self, service, config=None, can_generate=None):
         super().__init__()
         self.service = service
         self.config = config
         self.task = None
+        self.can_generate = can_generate or (lambda: True)
+        self.ai_busy = False
+        self._ai_clip_id = None
+        self._variants = []
+        self._loading_draft = False
+        self._saved_drafts = {}
         self.image_path = None
         self._active_clip_id = None
         self._drafts = {}
         self._clip_data = {}
+        self._draft_timer = QTimer(self)
+        self._draft_timer.setSingleShot(True)
+        self._draft_timer.setInterval(500)
+        self._draft_timer.timeout.connect(self._store_draft)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         scroll = self._scroll = QScrollArea()
@@ -95,6 +129,26 @@ class PublishingPage(QWidget):
         details = self._details = QBoxLayout(QBoxLayout.Direction.TopToBottom)
         details.setSpacing(14)
         meta_panel, meta_layout = panel("Название и описание", body)
+        ai_row = QHBoxLayout()
+        self.tone = QComboBox()
+        for label, tone in (("Цепляющий", "catchy"), ("Мемный", "funny"), ("Лаконичный", "neutral")):
+            self.tone.addItem(label, tone)
+        self.tone.setToolTip("Стиль названий и описания")
+        ai_row.addWidget(self.tone, 1)
+        self.ai_button = button("✦ AI-заполнение", self.start_ai, ai_row, True)
+        self.ai_button.setToolTip("Заменить название и описание, придумать варианты и хештеги по клипу")
+        self.ai_cancel = button("Отмена", self.cancel_ai, ai_row)
+        self.ai_cancel.hide()
+        meta_layout.addLayout(ai_row)
+        self.ai_status = muted_label("Локальная AI: речь и кадры клипа. Без платного API.")
+        meta_layout.addWidget(self.ai_status)
+        self.variants = QComboBox()
+        self.variants.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.variants.setMinimumContentsLength(12)
+        self.variants.setPlaceholderText("Выбрать вариант названия")
+        self.variants.hide()
+        self.variants.activated.connect(self.select_variant)
+        meta_layout.addWidget(self.variants)
         self.title = QLineEdit()
         self.title.setMaxLength(100)
         self.title.setPlaceholderText("Название ролика")
@@ -116,6 +170,7 @@ class PublishingPage(QWidget):
         self.copy_desc = button("Копировать описание", lambda: self.copy_text(self.description.toPlainText(), "Описание"), copy_row)
         self.copy_tiktok = button("Подпись TikTok", lambda: self.copy_text(tiktok_caption(self.title.text(), self.description.toPlainText()), "Подпись TikTok"), copy_row)
         meta_layout.addLayout(copy_row)
+        self.copy_tags = button("Копировать только хештеги", self.copy_hashtags, meta_layout)
         self.reset_metadata = button("Заполнить из клипа", self.metadata, meta_layout)
         meta_layout.addStretch(1)
         details.addWidget(meta_panel, 3)
@@ -176,6 +231,8 @@ class PublishingPage(QWidget):
         self.channel.currentIndexChanged.connect(self._apply_filters)
         self.state_filter.currentIndexChanged.connect(self._apply_filters)
         self.title.textChanged.connect(self._title_changed)
+        self.title.textChanged.connect(self._schedule_draft)
+        self.description.textChanged.connect(self._schedule_draft)
         self.refresh()
 
     def resizeEvent(self, event):
@@ -188,9 +245,89 @@ class PublishingPage(QWidget):
     def _title_changed(self):
         self.title_count.setText(f"{len(self.title.text())} / 100")
 
+    def _schedule_draft(self, *_):
+        if not self._loading_draft and self._active_clip_id:
+            self._draft_timer.start()
+
     def _store_draft(self):
-        if self._active_clip_id:
-            self._drafts[self._active_clip_id] = (self.title.text(), self.description.toPlainText(), self.image_path)
+        self._draft_timer.stop()
+        cid = self._active_clip_id
+        if not cid or self._loading_draft:
+            return
+        title, desc = self.title.text(), self.description.toPlainText()
+        self._drafts[cid] = (title, desc, self.image_path, list(self._variants))
+        draft = {"title": title, "description": desc, "titles": list(self._variants)}
+        if self._saved_drafts.get(cid) == draft:
+            return
+        try:
+            self.service.save_publication_draft(cid, draft)
+            self._saved_drafts[cid] = draft
+        except Exception:
+            logging.getLogger(__name__).exception("Не удалось сохранить черновик публикации")
+            self.ai_status.setText("Черновик сохранён только до закрытия приложения.")
+
+    def _set_variants(self, titles):
+        self._variants = [t[:100] for t in titles[:3] if isinstance(t, str) and t.strip()]
+        self.variants.clear()
+        for title in self._variants:
+            self.variants.addItem(title, title)
+        self.variants.setCurrentIndex(-1)
+        self.variants.setVisible(bool(self._variants))
+
+    def select_variant(self, index):
+        if 0 <= index < len(self._variants):
+            self.title.setText(self._variants[index])
+
+    def copy_hashtags(self):
+        self.copy_text(" ".join(hashtags_from_text(self.description.toPlainText())), "Хештеги")
+
+    def start_ai(self):
+        if self.ai_busy or (self.task and self.task.isRunning()):
+            return
+        if not self.can_generate():
+            self.ai_status.setText("Сначала поставь очередь на паузу или дождись завершения нарезки.")
+            return
+        c = dict(self.clip())
+        if not c:
+            return
+        data = self._clip_data.get(c["id"], {})
+        c.update(game_profile=data.get("game_profile", ""), profile_name=data.get("profile_name", ""))
+        self._store_draft()
+        self.ai_busy = True
+        self._ai_clip_id = c["id"]
+        model = self.config.get("vision_model", "qwen2.5vl:3b") if self.config else "qwen2.5vl:3b"
+        self.task = MetadataTask(c, model, self.tone.currentData(), list(self._variants))
+        self.task.progress.connect(self.ai_status.setText)
+        self.task.done.connect(self._receive_metadata)
+        self.task.failed.connect(self.ai_status.setText)
+        self.task.finished.connect(self._ai_done)
+        self.ai_status.setText("AI: начинаю анализ…")
+        self._refresh_controls()
+        self.task.start()
+
+    def cancel_ai(self):
+        if self.ai_busy and isinstance(self.task, MetadataTask):
+            self.task.cancel()
+            self.ai_cancel.setEnabled(False)
+            self.ai_status.setText("Останавливаю AI…")
+
+    def _receive_metadata(self, result):
+        # The selectors are locked while AI works; never overwrite another clip.
+        if self._active_clip_id != self._ai_clip_id or not self.clip():
+            self.ai_status.setText("Клип изменился; результат не применён.")
+            return
+        self._set_variants(list(result.titles))
+        self.title.setText(result.titles[0])
+        self.description.setPlainText(result.full_description)
+        self._store_draft()
+        basis = f"кадров: {result.frame_count} + доступный текст речи" if result.frame_count else "текст речи"
+        self.ai_status.setText(f"Готово · {basis}. Выбери вариант названия или поправь текст.")
+
+    def _ai_done(self):
+        self.ai_busy = False
+        self._ai_clip_id = None
+        self._refresh_controls()
+        self.ai_finished.emit()
 
     def refresh(self):
         current = self.channel.currentData()
@@ -238,18 +375,36 @@ class PublishingPage(QWidget):
         if cid != self._active_clip_id:
             self._store_draft()
             self._active_clip_id = cid
-            self.image_path = None
-            self.preview.clear()
-            self.preview.setText("Обложка не выбрана")
-            self.cover_name.setText("Необязательно. Выбери готовый PNG, JPG или WebP.")
-            if cid in self._drafts:
-                title, desc, cover = self._drafts[cid]
-                self.title.setText(title)
-                self.description.setPlainText(desc)
-                if cover:
-                    self.show_image(cover)
-            else:
-                self.metadata()
+            self._loading_draft = True
+            try:
+                self.image_path = None
+                self.preview.clear()
+                self.preview.setText("Обложка не выбрана")
+                self.cover_name.setText("Необязательно. Выбери готовый PNG, JPG или WebP.")
+                if cid in self._drafts:
+                    title, desc, cover, titles = self._drafts[cid]
+                    self.title.setText(title)
+                    self.description.setPlainText(desc)
+                    self._set_variants(titles)
+                    if cover:
+                        self.show_image(cover)
+                else:
+                    try:
+                        draft = json.loads(self.clip().get("publication_draft_json") or "{}")
+                    except (ValueError, TypeError):
+                        draft = {}
+                    if (isinstance(draft, dict) and isinstance(draft.get("title"), str)
+                            and isinstance(draft.get("description"), str)):
+                        self.title.setText(draft["title"][:100])
+                        self.description.setPlainText(draft["description"])
+                        titles = draft.get("titles", [])
+                        self._set_variants(titles if isinstance(titles, list) else [])
+                        self._saved_drafts[cid] = draft
+                    else:
+                        self.metadata()
+            finally:
+                self._loading_draft = False
+            self.ai_status.setText("Локальная AI: речь и кадры клипа. Без платного API.")
             self.status.setText("Выбери площадку для экспорта." if cid else "Нет клипов по выбранным фильтрам.")
         self._refresh_controls()
 
@@ -263,8 +418,17 @@ class PublishingPage(QWidget):
             has_file = False
         for b in (self.path_button, self.folder_button, self.play_button, self.youtube_button, self.tiktok_button, self.api_upload):
             b.setEnabled(has_file)
-        for b in (self.title, self.description, self.copy_title, self.copy_desc, self.copy_tiktok, self.reset_metadata, self.pick_cover, self.mark_button):
-            b.setEnabled(available)
+        for b in (self.title, self.description, self.copy_title, self.copy_desc, self.copy_tiktok,
+                  self.copy_tags, self.reset_metadata, self.mark_button, self.variants, self.tone):
+            b.setEnabled(available and not self.ai_busy)
+        self.pick_cover.setEnabled(available)
+        self.ai_button.setEnabled(available and not self.ai_busy)
+        self.ai_cancel.setVisible(self.ai_busy)
+        self.ai_cancel.setEnabled(self.ai_busy)
+        for selector in (self.channel, self.state_filter, self.clips):
+            selector.setEnabled(not self.ai_busy)
+        for b in (self.youtube_button, self.tiktok_button, self.api_upload):
+            b.setEnabled(has_file and not self.ai_busy)
         for b in (self.copy_cover, self.remove_cover):
             b.setEnabled(available and bool(self.image_path))
         if not available:
@@ -279,6 +443,7 @@ class PublishingPage(QWidget):
 
     def metadata(self):
         c = self.clip()
+        self._set_variants([])
         self.title.setText(str(c.get("title") or "")[:100])
         # Do not publish a full transcript by default: it is often noisy and
         # can spoil the joke. The user can freely edit this draft.
@@ -380,7 +545,7 @@ class PublishingPage(QWidget):
         self.status.setText("Отметка публикации сохранена." if published else "Отметка публикации снята.")
 
     def run_task(self, fn, done):
-        if self.task and self.task.isRunning():
+        if self.ai_busy or (self.task and self.task.isRunning()):
             return
         self.status.setText("Выполняется…")
         self.task = Task(fn)
@@ -389,6 +554,9 @@ class PublishingPage(QWidget):
         self.task.start()
 
     def auth(self):
+        if self.ai_busy:
+            self.status.setText("Сначала дождись AI-заполнения или отмени его.")
+            return
         p, _ = QFileDialog.getOpenFileName(self, "OAuth Desktop client JSON", "", "JSON (*.json)")
         if p:
             self.run_task(lambda: bool(youtube_credentials(p)), lambda _: self.status.setText("YouTube подключён."))
