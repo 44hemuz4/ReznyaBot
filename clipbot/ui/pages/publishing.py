@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 
 from ...paths import DATA_DIR
 from ...services.publishing import youtube_credentials, upload_youtube
-from ...services.publication_ai import generate_metadata, hashtags_from_text
+from ...services.publication_ai import generate_metadata, hashtags_from_text, contains_instruction
 from ...services.browser_export import existing_file, open_upload_page, tiktok_caption, UPLOAD_URLS
 from .common import page_heading, panel, muted_label
 
@@ -163,8 +163,8 @@ class PublishingPage(QWidget):
         meta_layout.addWidget(QLabel("Описание и хештеги"))
         self.description = QTextEdit()
         self.description.setPlaceholderText("Описание ролика, ссылки и хештеги")
-        self.description.setMinimumHeight(108)
-        self.description.setMaximumHeight(155)
+        self.description.setMinimumHeight(150)
+        self.description.setMaximumHeight(220)
         meta_layout.addWidget(self.description)
         copy_row = QHBoxLayout()
         self.copy_desc = button("Копировать описание", lambda: self.copy_text(self.description.toPlainText(), "Описание"), copy_row)
@@ -404,7 +404,9 @@ class PublishingPage(QWidget):
                         self.metadata()
             finally:
                 self._loading_draft = False
-            self.ai_status.setText("Локальная AI: речь и кадры клипа. Без платного API.")
+            self.ai_status.setText("Старое описание похоже на инструкцию. Нажми AI-заполнение заново."
+                                   if contains_instruction(self.description.toPlainText())
+                                   else "Локальная AI: речь и кадры клипа. Без платного API.")
             self.status.setText("Выбери площадку для экспорта." if cid else "Нет клипов по выбранным фильтрам.")
         self._refresh_controls()
 
