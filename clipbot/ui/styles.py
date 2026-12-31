@@ -33,6 +33,8 @@ def stylesheet_for_theme(theme: str = "dark") -> str:
     t = THEMES[theme]
     down = (ASSETS / f"glass-down-{theme}.png").as_posix()
     up = (ASSETS / f"glass-up-{theme}.png").as_posix()
+    check = (ASSETS / f"glass-check-{theme}.png").as_posix()
+    radio = (ASSETS / f"glass-radio-{theme}.png").as_posix()
     return f"""
 QWidget {{
     color: {t['text']};
@@ -118,6 +120,13 @@ QMenu::item {{ padding: 8px 18px; border-radius: 5px; }}
 QMenu::item:selected {{ background: {t['surface_hover']}; color: {t['text']}; }}
 QFormLayout QLabel {{ font-size: 14px; }}
 QCheckBox, QRadioButton {{ font-size: 14px; spacing: 8px; }}
+QCheckBox::indicator, QRadioButton::indicator {{ width: 18px; height: 18px; border: 1px solid {t['muted']}; background: {t['surface_alt']}; }}
+QCheckBox::indicator {{ border-radius: 5px; }}
+QRadioButton::indicator {{ border-radius: 10px; }}
+QCheckBox::indicator:checked {{ image: url("{check}"); background: {t['accent_soft']}; }}
+QRadioButton::indicator:checked {{ image: url("{radio}"); background: {t['accent_soft']}; }}
+QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {t['accent']}; }}
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ border-color: {t['border']}; }}
 
 /* Immersive short-video feed */
 QWidget#ClipsFeedPage {{ background: transparent; }}
