@@ -134,15 +134,15 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.dashboard = DashboardPage(database, config)
         self.new_task = NewTaskPage(self.job_service, config)
-        self.queue = QueuePage(self.job_service)
-        self.clips = ClipsPage(self.clip_service,config)
-        self.publishing = PublishingPage(self.clip_service, config=config,
+        self.queue = QueuePage(self.job_service, defer_refresh=True)
+        self.clips = ClipsPage(self.clip_service,config, defer_refresh=True)
+        self.publishing = PublishingPage(self.clip_service, config=config, defer_refresh=True,
             can_generate=lambda: not (self.run_queue_requested or self._game_wait
                                       or (self.worker and self.worker.isRunning())))
         self.publishing.ai_finished.connect(self._start_next_job)
-        self.library = LibraryPage(config, self.library_service)
+        self.library = LibraryPage(config, self.library_service, defer_refresh=True)
         self.streamers = StreamersPage(database,config)
-        self.learning = LearningPage(database)
+        self.learning = LearningPage(database, defer_refresh=True)
         self.settings = SettingsPage(config)
         self.diagnostics = DiagnosticsPage(database, config)
 
@@ -200,14 +200,17 @@ class MainWindow(QMainWindow):
         self.settings.notifications_changed.connect(self.notifier.sync_enabled)
         self.settings.notification_test_requested.connect(self._test_notification)
 
-        self.clips.feedback_saved.connect(self.learning.refresh)
-        self.publishing.publication_changed.connect(self.clips.refresh)
+        self.clips.feedback_saved.connect(lambda: self._refresh_visible("learning"))
+        self.publishing.publication_changed.connect(lambda: self._refresh_visible("clips"))
         self.library.cleanup_requested.connect(self._cleanup_library)
 
+        self._active_page = None
+        self._entering_page = False
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.timeout.connect(self._refresh_current)
         self._sync_theme_button()
         self.show_page("diagnostics" if diagnostics_mode else "dashboard")
-        self.dashboard.refresh()
-        self.queue.refresh()
         from .update_ui import UpdateController
         self.updates = UpdateController(self, header_layout)
 
@@ -246,9 +249,13 @@ class MainWindow(QMainWindow):
     def show_page(self, key: str) -> None:
         if self._closing or key not in self.page_indices:
             return
+        if key == self._active_page:
+            return
         if self.stack.currentWidget() is self.clips and key != "clips":
             self.clips.deactivate()
         self.stack.setCurrentIndex(self.page_indices[key])
+        self._active_page = key
+        self._entering_page = True
         self.setWindowTitle(f"{APP_NAME} — {PAGE_TITLES[key]} — {__version__}")
         for nav_key, button in self.nav_buttons.items():
             value="true" if nav_key == key else "false"
@@ -256,18 +263,31 @@ class MainWindow(QMainWindow):
                 button.setProperty("active",value)
                 button.style().unpolish(button)
                 button.style().polish(button)
-        page = self.stack.currentWidget()
-        if key == "clips":
+        # Let native Qt paint the new page before loading data. One timer
+        # makes rapid tab clicks cancel obsolete refreshes.
+        self._refresh_timer.start(25)
+
+    def _refresh_current(self):
+        if self._closing:
+            return
+        entering = self._entering_page
+        self._entering_page = False
+        if self._active_page == "clips" and entering:
             self.clips.activate()
         else:
-            refresh = getattr(page, "refresh", None)
+            refresh = getattr(self.stack.currentWidget(), "refresh", None)
             if callable(refresh):
                 refresh()
 
+    def _refresh_visible(self, *keys):
+        if not self._closing and self._active_page in keys:
+            # Coalesce multiple worker signals into a single refresh.
+            if not self._refresh_timer.isActive():
+                self._refresh_timer.start(25)
+
     def _on_job_created(self, job_id: str) -> None:
-        self.queue.refresh()
-        self.dashboard.refresh()
         self.show_page("queue")
+        self._refresh_visible("queue")
         self.statusBar().showMessage(f"Задание добавлено в очередь · {job_id[:8]}", 6000)
 
     def _game_running(self):
@@ -352,7 +372,7 @@ class MainWindow(QMainWindow):
         if not job:
             self.run_queue_requested = False
             self.queue.set_processing(False)
-            self.queue.refresh()
+            self._refresh_visible("queue")
             self.statusBar().showMessage("Очередь обработана · новых заданий нет", 6000)
             return
 
@@ -367,7 +387,7 @@ class MainWindow(QMainWindow):
         self.worker.failed.connect(self._on_job_failed)
         self.worker.cancelled.connect(self._on_job_cancelled)
         self.worker.finished.connect(self._on_worker_finished)
-        self.queue.refresh()
+        self._refresh_visible("queue")
         self.worker.start()
         self.statusBar().showMessage(f"Обработка задания {job['id'][:8]} · {job['source'].upper()}")
 
@@ -380,7 +400,7 @@ class MainWindow(QMainWindow):
         self.queue.active_progress(progress,stage)
         self.statusBar().showMessage(f"{stage} · {progress}%")
         if now-self._last_queue_refresh>=1:
-            self.queue.refresh(); self._last_queue_refresh=now
+            self._refresh_visible("queue"); self._last_queue_refresh=now
 
     def _test_notification(self) -> None:
         if self.notifier.test_message():
@@ -409,13 +429,7 @@ class MainWindow(QMainWindow):
         self.worker = None
         if self._closing: return
         self.queue.active_progress(self._active_progress,self.last_worker_message or "Нет активной обработки")
-        self.queue.refresh()
-        self.dashboard.refresh()
-        self.clips.refresh()
-        self.library.refresh()
-        self.learning.refresh()
-        if self.stack.currentWidget() is self.publishing:
-            self.publishing.refresh()
+        self._refresh_visible("queue", "dashboard", "clips", "library", "learning", "publishing")
         if self.last_worker_message:
             self.statusBar().showMessage(self.last_worker_message, 12000)
         if self.run_queue_requested:
@@ -488,7 +502,6 @@ class MainWindow(QMainWindow):
         finally:
             QApplication.restoreOverrideCursor()
             self._refresh_summary_pages()
-            self.publishing.refresh()
         summary = (f"Удалено файлов: {result.deleted_files}.\n"
                    f"Удалено записей клипов: {result.deleted_clips}.\n"
                    f"Освобождено: {result.freed_bytes/(1024**3):.2f} ГБ.")
@@ -505,15 +518,10 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Очистка завершена", summary)
 
     def _refresh_clip_pages(self) -> None:
-        self.clips.refresh()
-        self.dashboard.refresh()
+        self._refresh_visible("clips", "dashboard", "library", "publishing")
 
     def _refresh_summary_pages(self) -> None:
-        self.dashboard.refresh()
-        self.queue.refresh()
-        self.clips.refresh()
-        self.learning.refresh()
-        self.library.refresh()
+        self._refresh_visible("dashboard", "queue", "clips", "learning", "library", "publishing")
 
     def _active_shutdown_tasks(self):
         return [t for t in (self.worker,self.publishing.task,self.updates.task,self.dashboard.probe,self.diagnostics.probe)
@@ -541,6 +549,7 @@ class MainWindow(QMainWindow):
         self._closing=True
         self.run_queue_requested=False; self._game_wait=False
         self._monitor_timer.stop()
+        self._refresh_timer.stop()
         self.dashboard.probe.cancel()
         self.diagnostics.probe.cancel()
         self.clips.deactivate()

@@ -54,6 +54,21 @@ class DatabaseTests(unittest.TestCase):
         row = self.db.fetch_one("SELECT features_json FROM feedback WHERE clip_id='clip-1'")
         self.assertEqual(json.loads(row["features_json"])["cue_hits"], 2)
 
+    def test_compact_clip_cards_preserve_search_and_omit_saved_drafts(self):
+        jid = self.jobs.create_job("https://youtu.be/test", 2, 30, "9:16", "720p")
+        service = ClipService(self.db)
+        service.add_clip(dict(id="c", job_id=jid, file_path="clip.mp4", title="Clip",
+            start_sec=0, end_sec=20, duration=20, transcript="searchable speech"))
+        service.save_publication_draft("c", {"description": "saved draft"})
+        service.save_feedback("c", 1)
+        card = service.list_clip_cards(feed=True)[0]
+        self.assertEqual(card["rating"], 1)
+        self.assertNotIn("transcript", card)
+        self.assertNotIn("publication_draft_json", card)
+        self.assertEqual(service.list_clip_cards(feed=True, search=True)[0]["transcript"], "searchable speech")
+        self.assertNotIn("features_json", service.list_clip_cards()[0])
+        self.assertIn("saved draft", service.get_clip("c")["publication_draft_json"])
+
     def test_recover_interrupted_jobs(self):
         job_id = self.jobs.create_job("https://youtu.be/test", 2, 30, "9:16", "720p")
         self.db.execute("UPDATE jobs SET status='running', progress=55 WHERE id=?", (job_id,))

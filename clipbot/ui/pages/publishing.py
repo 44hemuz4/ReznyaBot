@@ -61,7 +61,7 @@ class PublishingPage(QWidget):
     publication_changed = Signal()
     ai_finished = Signal()
 
-    def __init__(self, service, config=None, can_generate=None):
+    def __init__(self, service, config=None, can_generate=None, defer_refresh=False):
         super().__init__()
         self.service = service
         self.config = config
@@ -233,7 +233,7 @@ class PublishingPage(QWidget):
         self.title.textChanged.connect(self._title_changed)
         self.title.textChanged.connect(self._schedule_draft)
         self.description.textChanged.connect(self._schedule_draft)
-        self.refresh()
+        if not defer_refresh: self.refresh()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -301,6 +301,7 @@ class PublishingPage(QWidget):
         self.task.done.connect(self._receive_metadata)
         self.task.failed.connect(self.ai_status.setText)
         self.task.finished.connect(self._ai_done)
+        self.task.finished.connect(self._release_finished_task)
         self.ai_status.setText("AI: начинаю анализ…")
         self._refresh_controls()
         self.task.start()
@@ -329,9 +330,18 @@ class PublishingPage(QWidget):
         self._refresh_controls()
         self.ai_finished.emit()
 
+    def _release_finished_task(self):
+        task = self.sender()
+        if task is self.task:
+            self.task = None
+        if task is not None:
+            task.deleteLater()
+
     def refresh(self):
         current = self.channel.currentData()
-        self._clip_data = {c["id"]: c for c in self.service.list_clips()}
+        cards = (self.service.list_clip_cards() if hasattr(self.service, "list_clip_cards")
+                 else self.service.list_clips())
+        self._clip_data = {c["id"]: c for c in cards}
         self.channel.blockSignals(True)
         self.channel.clear()
         self.channel.addItem("Все каналы", "")
@@ -553,6 +563,7 @@ class PublishingPage(QWidget):
         self.task = Task(fn)
         self.task.done.connect(done)
         self.task.failed.connect(self.status.setText)
+        self.task.finished.connect(self._release_finished_task)
         self.task.start()
 
     def auth(self):

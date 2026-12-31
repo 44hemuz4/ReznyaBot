@@ -315,7 +315,6 @@ class ClipProcessingWorker(QThread):
                 cpu_threads=max(1, min(10, int(self.config.get("whisper_threads", (os.cpu_count() or 2) - 2)))),
                 download_root=str(model_root),
             )
-            self._check_cancelled()
             self._set_progress(database, 47, "Распознавание речи · русский/автоопределение")
             logger.info("Whisper input: FFmpeg PCM16 -> NumPy float32 (no PyAV decoding)")
             last_update=0.
@@ -333,8 +332,21 @@ class ClipProcessingWorker(QThread):
                 if eta is not None: text+=f" · осталось этапу ~{round(eta/60)} мин"
                 self._set_progress(database,47+int(19*percent/100),text)
                 last_update=now
-            return transcribe_chunks(model,wav_path,wav_path.parent/"whisper_checkpoint.json",
-                [fingerprint,model_name,"chunks_v1"],self._check_cancelled,report)
+            try:
+                self._check_cancelled()
+                return transcribe_chunks(model,wav_path,wav_path.parent/"whisper_checkpoint.json",
+                    [fingerprint,model_name,"chunks_v1"],self._check_cancelled,report)
+            finally:
+                # CTranslate2 owns native CPU/GPU allocations. In particular,
+                # a CUDA failure's traceback can otherwise keep the model alive.
+                try:
+                    native = getattr(model, "model", None)
+                    unload = getattr(native, "unload_model", None)
+                    if callable(unload): unload()
+                except Exception:
+                    logger.debug("Whisper model unload failed", exc_info=True)
+                del model
+                gc.collect()
         return speech_retry(model_name, self.config.get("speech_backend", "auto"), attempt,
                             self._check_cancelled, lambda msg: self._set_progress(database, 40, msg))
 

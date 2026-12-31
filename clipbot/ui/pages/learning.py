@@ -9,7 +9,7 @@ from .common import muted_label, page_heading, panel
 
 
 class LearningPage(QWidget):
-    def __init__(self, database: Database) -> None:
+    def __init__(self, database: Database, defer_refresh=False) -> None:
         super().__init__()
         self.database = database
         root = QVBoxLayout(self)
@@ -87,7 +87,7 @@ class LearningPage(QWidget):
         info_layout.addWidget(backup)
         root.addWidget(info)
         root.addStretch(1)
-        self.refresh()
+        if not defer_refresh: self.refresh()
 
     def refresh(self) -> None:
         feedback = self.database.fetch_one(

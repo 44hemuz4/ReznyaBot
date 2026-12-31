@@ -26,7 +26,7 @@ class QueuePage(QWidget):
     stop_processing_requested = Signal()
     pause_processing_requested = Signal()
 
-    def __init__(self, job_service: JobService) -> None:
+    def __init__(self, job_service: JobService, defer_refresh=False) -> None:
         super().__init__()
         self.job_service = job_service
         root = QVBoxLayout(self)
@@ -97,7 +97,7 @@ class QueuePage(QWidget):
         self.cancel_button.clicked.connect(self._cancel_selected)
         self.retry_button.clicked.connect(self._retry_selected)
         self.delete_button.clicked.connect(self._delete_selected)
-        self.refresh()
+        if not defer_refresh: self.refresh()
 
     def set_processing(self, active: bool) -> None:
         self.start_button.setEnabled(not active)
@@ -111,6 +111,8 @@ class QueuePage(QWidget):
 
     def refresh(self) -> None:
         jobs = self.job_service.list_jobs()
+        selected = self._selected_job_id()
+        self.table.setUpdatesEnabled(False)
         self.table.setRowCount(len(jobs))
         for row_index, job in enumerate(jobs):
             stage = str(job.get("stage") or STATUS_LABELS.get(job["status"], job["status"]))
@@ -125,16 +127,23 @@ class QueuePage(QWidget):
                 job["created_at"].replace("T", " ")[:16],
             ]
             for column, value in enumerate(display):
-                item = QTableWidgetItem(value)
-                item.setData(Qt.ItemDataRole.UserRole, job["id"])
+                item = self.table.item(row_index, column)
+                if item is None:
+                    item = QTableWidgetItem(value)
+                    self.table.setItem(row_index, column, item)
+                elif item.text() != value:
+                    item.setText(value)
+                if item.data(Qt.ItemDataRole.UserRole) != job["id"]:
+                    item.setData(Qt.ItemDataRole.UserRole, job["id"])
                 if column == 0:
                     item.setToolTip(value)
                 if column == 2:
                     item.setToolTip(job["source_url"])
                 if column == 5:
                     item.setToolTip(stage)
-                self.table.setItem(row_index, column, item)
-        self.table.resizeRowsToContents()
+            if selected == job["id"] and self.table.currentRow() != row_index:
+                self.table.selectRow(row_index)
+        self.table.setUpdatesEnabled(True)
         if not jobs:
             self.note.setText("Очередь пуста. Добавь запись на странице «Новая задача».")
         else:

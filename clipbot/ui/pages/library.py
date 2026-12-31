@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QUrl, Signal
+from PySide6.QtCore import QUrl, Signal, Qt
+import threading
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
@@ -11,11 +12,16 @@ from .common import page_heading, panel
 
 class LibraryPage(QWidget):
     cleanup_requested = Signal(bool)
+    scan_finished = Signal(object)
 
-    def __init__(self, config: ConfigStore, library_service: LibraryService) -> None:
+    def __init__(self, config: ConfigStore, library_service: LibraryService, defer_refresh=False) -> None:
         super().__init__()
         self.config = config
         self.library_service = library_service
+        self._async_scan = defer_refresh
+        self._scan_running = False
+        self._scan_again = False
+        self.scan_finished.connect(self._receive_scan, Qt.ConnectionType.QueuedConnection)
         root = QVBoxLayout(self)
         root.setContentsMargins(26, 22, 26, 24)
         root.addLayout(page_heading("Библиотека", "Готовые видео из выбранной папки экспорта."))
@@ -52,23 +58,63 @@ class LibraryPage(QWidget):
         purge.clicked.connect(lambda: self.cleanup_requested.emit(False))
         refresh.clicked.connect(self.refresh)
         open_folder.clicked.connect(self._open_folder)
-        self.refresh()
+        if not defer_refresh: self.refresh()
 
     def refresh(self) -> None:
         folder = self.config.path_value("output_dir")
         self.location_label.setText(f"Папка экспорта: {folder}")
-        self.list_widget.clear()
-        try:
-            videos = self.library_service.list_videos(folder)
-        except OSError as exc:
-            QMessageBox.warning(self, "Ошибка папки", str(exc))
+        if not self._async_scan:
+            try: self._apply_scan(self._scan(folder))
+            except OSError as exc: QMessageBox.warning(self, "Ошибка папки", str(exc))
             return
-        for path in videos:
-            item = QListWidgetItem(f"  {path.name}   ·   {path.stat().st_size / (1024 * 1024):.1f} МБ")
-            item.setData(256, str(path))
-            self.list_widget.addItem(item)
-        if not videos:
-            self.list_widget.addItem("Пока нет готовых видео. Создай задание для нарезки.")
+        if self._scan_running:
+            self._scan_again = True
+            return
+        self._scan_running = True
+        self.location_label.setText(f"Папка экспорта: {folder} · обновление…")
+        def work():
+            try: rows, error = self._scan(folder), None
+            except Exception as exc: rows, error = [], str(exc)
+            try: self.scan_finished.emit((folder, rows, error))
+            except RuntimeError: pass
+        threading.Thread(target=work, daemon=True, name="ReznyaBot-library-scan").start()
+
+    def _scan(self, folder):
+        rows = []
+        for path in self.library_service.list_videos(folder):
+            try: size = path.stat().st_size
+            except OSError: continue
+            rows.append((f"  {path.name}   ·   {size / (1024 * 1024):.1f} МБ", str(path)))
+        return rows
+
+    def _receive_scan(self, result):
+        self._scan_running = False
+        folder, rows, error = result
+        if not self.isVisible():
+            self._scan_again = False
+            return
+        if self._scan_again or folder != self.config.path_value("output_dir"):
+            self._scan_again = False
+            self.refresh()
+            return
+        if error:
+            self.location_label.setText(f"Ошибка папки: {error}")
+            return
+        self.location_label.setText(f"Папка экспорта: {folder}")
+        self._apply_scan(rows)
+
+    def _apply_scan(self, rows):
+        self.list_widget.setUpdatesEnabled(False)
+        try:
+            self.list_widget.clear()
+            for label, path in rows:
+                item = QListWidgetItem(label)
+                item.setData(256, path)
+                self.list_widget.addItem(item)
+            if not rows:
+                self.list_widget.addItem("Пока нет готовых видео. Создай задание для нарезки.")
+        finally:
+            self.list_widget.setUpdatesEnabled(True)
 
     def _open_selected(self, item: QListWidgetItem) -> None:
         path = item.data(256)

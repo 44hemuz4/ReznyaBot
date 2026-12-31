@@ -41,6 +41,22 @@ class ClipService:
             (limit,),
         )
 
+    def list_clip_cards(self, *, feed=False, search=False, limit=1000):
+        """Fetch compact UI indexes, not entire transcripts or saved drafts."""
+        fields = "clips.id, clips.title, clips.published, jobs.streamer_profile_id, jobs.game_profile"
+        if feed:
+            fields += (", clips.file_path, clips.start_sec, clips.end_sec, clips.duration, clips.score,"
+                       " clips.features_json, jobs.source, jobs.source_url, COALESCE(feedback.rating,0) AS rating")
+            if search:
+                fields += ", clips.transcript"
+        return self.database.fetch_all(
+            f"""SELECT {fields},
+               COALESCE(streamer_profiles.name,NULLIF(jobs.profile_name,''),'') AS profile_name
+               FROM clips JOIN jobs ON jobs.id=clips.job_id
+               LEFT JOIN feedback ON feedback.clip_id=clips.id
+               LEFT JOIN streamer_profiles ON streamer_profiles.id=jobs.streamer_profile_id
+               ORDER BY clips.created_at DESC LIMIT ?""", (limit,))
+
     def get_clip(self, clip_id: str) -> dict | None:
         return self.database.fetch_one("SELECT * FROM clips WHERE id=?", (clip_id,))
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 import json
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
@@ -114,11 +115,18 @@ class ClipsPage(QWidget):
     """TikTok-inspired single-clip feed backed by the local clip library."""
 
     feedback_saved = Signal()
+    feed_loaded = Signal(object)
 
-    def __init__(self, clip_service: ClipService, config=None) -> None:
+    def __init__(self, clip_service: ClipService, config=None, defer_refresh=False) -> None:
         super().__init__()
         self.clip_service = clip_service
         self.config = config
+        self._async_feed = defer_refresh
+        self._feed_active = not defer_refresh
+        self._feed_loading = False
+        self._feed_generation = 0
+        self._feed_autoplay = False
+        self.feed_loaded.connect(self._receive_feed, Qt.ConnectionType.QueuedConnection)
         self._restore_id = config.get("last_feed_clip","") if config else ""
         self._search_timer=QTimer(self); self._search_timer.setSingleShot(True); self._search_timer.setInterval(250)
         self.clips: list[dict] = []
@@ -243,16 +251,8 @@ class ClipsPage(QWidget):
         if MULTIMEDIA_AVAILABLE:
             self.video_widget = FeedVideoWidget(self.video_surface)
             surface_layout.addWidget(self.video_widget)
-            self.player = QMediaPlayer(self)
-            self.audio_output = QAudioOutput(self)
-            self.audio_output.setVolume(0.85)
-            self.player.setAudioOutput(self.audio_output)
-            self.player.setVideoOutput(self.video_widget)
-            self.player.positionChanged.connect(self._position_changed)
-            self.player.durationChanged.connect(self._duration_changed)
-            self.player.playbackStateChanged.connect(self._playback_state_changed)
-            self.player.mediaStatusChanged.connect(self._media_status_changed)
-            self.player.errorOccurred.connect(self._media_error)
+            self.player = None
+            self.audio_output = None
             self.video_widget.navigate_requested.connect(self._navigate)
             self.video_widget.tapped.connect(self._toggle_play)
             self.video_widget.double_tapped.connect(lambda: self._rate(1))
@@ -333,7 +333,7 @@ class ClipsPage(QWidget):
         self.dislike_button.customContextMenuRequested.connect(lambda _: self._dislike_reason())
         self.download_button.clicked.connect(self._download_clip)
         self._set_feed_enabled(False)
-        self.refresh()
+        if not defer_refresh: self.refresh()
 
     @staticmethod
     def _make_action(glyph: str, caption: str, object_name: str):
@@ -362,6 +362,8 @@ class ClipsPage(QWidget):
     def _resize_feed(self) -> None:
         # Fit to both available dimensions, not a hardcoded 700px ceiling.
         geometry = feed_geometry(self.width(), self.height()-80)
+        if getattr(self, "_last_feed_geometry", None) == geometry: return
+        self._last_feed_geometry = geometry
         self.info_panel.setFixedWidth(geometry.info_width)
         self.action_rail.setFixedWidth(geometry.rail_width)
         self.video_surface.setFixedSize(geometry.stage_width, geometry.stage_height)
@@ -379,17 +381,45 @@ class ClipsPage(QWidget):
         self.feed_body.setVisible(enabled)
         self.empty_state.setVisible(not enabled)
 
+    def _ensure_player(self):
+        if MULTIMEDIA_AVAILABLE and self.player is None:
+            self.player = QMediaPlayer(self)
+            self.audio_output = QAudioOutput(self)
+            self.audio_output.setVolume(0.85)
+            self.player.setAudioOutput(self.audio_output)
+            self.player.setVideoOutput(self.video_widget)
+            self.player.positionChanged.connect(self._position_changed)
+            self.player.durationChanged.connect(self._duration_changed)
+            self.player.playbackStateChanged.connect(self._playback_state_changed)
+            self.player.mediaStatusChanged.connect(self._media_status_changed)
+            self.player.errorOccurred.connect(self._media_error)
+
     def activate(self) -> None:
         """Refresh and autoplay the current clip when the feed page is opened."""
+        self._feed_active = True
+        self._feed_autoplay = True
         self.refresh()
-        if self.player and self.current_clip_id():
+        if not self._async_feed and self.player and self.current_clip_id():
             self.player.play()
         self.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def deactivate(self) -> None:
-        """Pause playback when the user leaves the feed page."""
-        if self.player and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
-            self.player.pause()
+        """Release decoder buffers and metadata when leaving the feed."""
+        self._feed_active = False
+        self._feed_generation += 1
+        self._feed_autoplay = False
+        self._restore_id = self.current_clip_id() or self._restore_id
+        self._search_timer.stop()
+        self.release_media()
+        if self.player:
+            self.player.setVideoOutput(None)
+            self.player.setAudioOutput(None)
+            self.player.deleteLater()
+            self.audio_output.deleteLater()
+            self.player = self.audio_output = None
+        self.clips.clear()
+        self.current_index = -1
+        self._set_feed_enabled(False)
 
     def release_media(self) -> None:
         """Release file handles before storage cleanup (Windows)."""
@@ -398,28 +428,86 @@ class ClipsPage(QWidget):
             self.player.setSource(QUrl())
         self._loaded_clip_id = None
 
-    def refresh(self) -> None:
-        previous_id = self.current_clip_id() or self._restore_id
-        all_clips=self.clip_service.list_clips(limit=1000000)
-        selected_channel=self.channel_filter.currentData()
-        channels={}
+    def _feed_settings(self):
+        return (self.channel_filter.currentData(), self.filter.currentData(),
+                self.search.text().strip().casefold(), self.sort.currentData())
+
+    @staticmethod
+    def _load_feed(service, settings):
+        selected, rating_filter, term, sort_key = settings
+        all_clips = (service.list_clip_cards(feed=True, search=bool(term), limit=1000000)
+                     if hasattr(service, "list_clip_cards") else service.list_clips(limit=1000000))
+        channels = {}
         for clip in all_clips:
-            pid=clip.get("streamer_profile_id") or ""
-            channels.setdefault(pid,clip.get("profile_name") or ("Без профиля" if not pid else "Удалённый профиль"))
+            pid = clip.get("streamer_profile_id") or ""
+            channels.setdefault(pid, clip.get("profile_name") or ("Без профиля" if not pid else "Удалённый профиль"))
+        if selected not in channels:
+            selected = None
+        clips = [c for c in all_clips if ClipsPage._matches_filter(c, selected, rating_filter, term)
+                 and Path(c["file_path"]).is_file()]
+        # Transcripts are only needed while matching a search, not in the live feed.
+        clips = [{k: v for k, v in c.items() if k not in ("transcript", "publication_draft_json")} for c in clips]
+        if sort_key == "potential":
+            clips.sort(key=ClipsPage._potential, reverse=True)
+        elif sort_key in ("score", "duration"):
+            clips.sort(key=lambda c: float(c.get(sort_key) or 0), reverse=True)
+        return channels, selected, clips
+
+    def refresh(self) -> None:
+        if not self._async_feed:
+            self._apply_feed(self._load_feed(self.clip_service, self._feed_settings()))
+            return
+        if not self._feed_active:
+            return
+        self._feed_generation += 1
+        self._start_feed_load()
+
+    def _start_feed_load(self):
+        if self._feed_loading or not self._feed_active:
+            return
+        self._feed_loading = True
+        if not self.clips: self.counter_label.setText("Загружаю клипы…")
+        generation, settings = self._feed_generation, self._feed_settings()
+        service = self.clip_service
+        def work():
+            try:
+                result, error = ClipsPage._load_feed(service, settings), None
+            except Exception as exc:
+                result, error = None, str(exc)
+            try:
+                self.feed_loaded.emit((generation, result, error))
+            except RuntimeError:
+                pass  # The window has been closed.
+        threading.Thread(target=work, daemon=True, name="ReznyaBot-feed-load").start()
+
+    def _receive_feed(self, payload):
+        generation, result, error = payload
+        self._feed_loading = False
+        if not self._feed_active:
+            return
+        if generation != self._feed_generation:
+            self._start_feed_load()
+            return
+        if error:
+            self.counter_label.setText("Не удалось обновить клипы")
+            self.counter_label.setToolTip(error)
+            return
+        self.counter_label.setToolTip("")
+        self._apply_feed(result)
+        if self._feed_autoplay and self.player and self.current_clip_id():
+            self.player.play()
+        self._feed_autoplay = False
+
+    def _apply_feed(self, result):
+        previous_id = self.current_clip_id() or self._restore_id
+        channels, selected, clips = result
         self.channel_filter.blockSignals(True)
         self.channel_filter.clear(); self.channel_filter.addItem("Все каналы",None)
         for pid,label in sorted(channels.items(),key=lambda x:x[1].casefold()):
             self.channel_filter.addItem(label,pid)
-        self.channel_filter.setCurrentIndex(max(0,self.channel_filter.findData(selected_channel)))
+        self.channel_filter.setCurrentIndex(max(0,self.channel_filter.findData(selected)))
         self.channel_filter.blockSignals(False)
-        self.clips = [
-            clip
-            for clip in all_clips
-            if Path(clip["file_path"]).is_file() and self._matches(clip)
-        ]
-        key=self.sort.currentData()
-        if key=="potential": self.clips.sort(key=lambda c:self._potential(c),reverse=True)
-        elif key in ("score","duration"): self.clips.sort(key=lambda c:float(c.get(key) or 0),reverse=True)
+        self.clips = clips
         self.counter_label.setText(f"{len(self.clips)} клипов")
         if not self.clips:
             self.current_index = -1
@@ -503,6 +591,7 @@ class ClipsPage(QWidget):
         self.counter_label.setText(f"{self.current_index + 1:02d} / {len(self.clips):02d}")
         self._update_rating_label(clip_id)
 
+        self._ensure_player()
         if self.player and clip_id != self._loaded_clip_id:
             self.player.stop()
             self.timeline.setRange(0, 0)
@@ -597,25 +686,30 @@ class ClipsPage(QWidget):
 
     @staticmethod
     def _set_action_active(button: QToolButton, active: bool) -> None:
-        button.setProperty("active", "true" if active else "false")
+        value = "true" if active else "false"
+        if button.property("active") == value: return
+        button.setProperty("active", value)
         button.style().unpolish(button)
         button.style().polish(button)
 
-    def _potential(self,clip):
+    @staticmethod
+    def _potential(clip):
         try: return float(json.loads(clip.get("features_json") or "{}").get("audience_potential",0))
         except (ValueError,TypeError): return 0.
 
     def _matches(self,c):
-        channel=self.channel_filter.currentData()
+        channel, f, term, _ = self._feed_settings()
+        return self._matches_filter(c, channel, f, term)
+
+    @staticmethod
+    def _matches_filter(c, channel, f, term):
         if channel is not None and (c.get("streamer_profile_id") or "")!=channel: return False
-        f=self.filter.currentData()
         rating=int(c.get("rating") or 0)
         if f=="new" and rating!=0: return False
         if f=="liked" and rating!=1: return False
         if f=="disliked" and rating!=-1: return False
         if f=="ready" and (rating!=1 or c.get("published")): return False
         if f=="published" and not c.get("published"): return False
-        term=self.search.text().strip().casefold()
         return not term or term in " ".join(str(c.get(k) or "") for k in ("title","transcript","source_url","source")).casefold()
 
     def _undo_rating(self):
