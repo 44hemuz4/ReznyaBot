@@ -9,6 +9,7 @@ from ...database import Database
 from ...hardware import get_hardware_snapshot
 from ...paths import PROJECT_ROOT
 from .common import muted_label, page_heading, panel
+from ..glass import GlassPanel
 
 
 class DashboardPage(QWidget):
@@ -21,9 +22,9 @@ class DashboardPage(QWidget):
         self.config = config
         self._snapshot=None;self._snapshot_at=0
         root = QVBoxLayout(self)
-        root.setContentsMargins(26, 22, 26, 24)
+        root.setContentsMargins(8, 14, 8, 18)
         root.setSpacing(14)
-        root.addLayout(page_heading("Обзор", "Рабочее пространство РезняБота"))
+        root.addLayout(page_heading("Обзор", ""))
 
         top_row = QHBoxLayout()
         top_row.setSpacing(12)
@@ -38,13 +39,13 @@ class DashboardPage(QWidget):
         content = QHBoxLayout()
         content.setSpacing(14)
         intro, intro_layout = panel(parent=self)
-        intro_title = QLabel("Найди лучшие моменты из своих видео")
+        intro_title = QLabel("Новая задача")
         intro_title.setObjectName("IntroTitle")
         intro_text = muted_label(
             "Добавь запись YouTube, Twitch или локальное видео. Нарезки появятся в ленте, где их можно оценить и подготовить к публикации."
         )
         intro_text.setMinimumHeight(52)
-        start_button = QPushButton("＋  Новая задача")
+        start_button = QPushButton("Создать задачу")
         start_button.setObjectName("PrimaryButton")
         start_button.setFixedWidth(180)
         start_button.clicked.connect(self.new_task_requested.emit)
@@ -85,7 +86,7 @@ class DashboardPage(QWidget):
         root.addStretch(1)
 
     def _metric_card(self, caption: str, initial: str) -> tuple[QFrame, QLabel]:
-        card = QFrame(self)
+        card = GlassPanel(self)
         card.setObjectName("MetricCard")
         layout = QVBoxLayout(card)
         layout.setContentsMargins(16, 13, 16, 13)

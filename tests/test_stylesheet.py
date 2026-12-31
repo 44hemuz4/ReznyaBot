@@ -21,12 +21,12 @@ class StylesheetTests(unittest.TestCase):
     def test_both_themes_use_requested_palette(self):
         dark=stylesheet_for_theme("dark")
         for color in PALETTE.values(): self.assertIn(color,dark)
-        self.assertIn("#ED806D",stylesheet_for_theme("light"))
+        self.assertIn("#234A83",stylesheet_for_theme("light"))
 
     def test_light_and_dark_themes_are_different(self):
         self.assertNotEqual(stylesheet_for_theme("dark"), stylesheet_for_theme("light"))
-        self.assertIn("QMainWindow, QWidget#CentralRoot { background: #151E23; }", stylesheet_for_theme("dark"))
-        self.assertIn("QMainWindow, QWidget#CentralRoot { background: #EFF3F2; }", stylesheet_for_theme("light"))
+        self.assertIn("QMainWindow, QDialog { background: #23407A; }", stylesheet_for_theme("dark"))
+        self.assertIn("QMainWindow, QDialog { background: #CBD9EB; }", stylesheet_for_theme("light"))
 
     def test_invalid_theme_falls_back_to_dark_stylesheet(self):
         self.assertEqual(stylesheet_for_theme("unknown"), stylesheet_for_theme("dark"))

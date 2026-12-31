@@ -30,6 +30,7 @@ except ImportError:  # defensive fallback for stripped-down Qt installs
 from ...services.clip_service import ClipService
 from .common import muted_label
 from ..feed_geometry import feed_geometry
+from ..glass import GlassPanel
 
 
 if MULTIMEDIA_AVAILABLE:
@@ -191,7 +192,7 @@ class ClipsPage(QWidget):
         info_layout.setSpacing(12)
         info_layout.addStretch(1)
 
-        self.info_eyebrow = QLabel("РЕЗНЯБОТ · НАЙДЕННЫЙ МОМЕНТ")
+        self.info_eyebrow = QLabel("Найденный момент")
         self.info_eyebrow.setObjectName("FeedEyebrow")
         self.info_eyebrow.setWordWrap(True)
         self.clip_title = QLabel("Пока нет клипов")
@@ -302,7 +303,7 @@ class ClipsPage(QWidget):
         body.addStretch(1)
         root.addWidget(self.feed_body, 1)
 
-        self.empty_state = QFrame(self)
+        self.empty_state = GlassPanel(self)
         self.empty_state.setObjectName("FeedEmptyState")
         empty_layout = QVBoxLayout(self.empty_state)
         empty_layout.setContentsMargins(30, 30, 30, 30)

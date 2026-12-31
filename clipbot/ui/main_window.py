@@ -34,6 +34,7 @@ from .pages.queue import QueuePage
 from .pages.settings import SettingsPage
 from .pages.streamers import StreamersPage
 from .styles import stylesheet_for_theme
+from .glass import GlassBackdrop
 from .branding import LOGO_PATH, ICON_PATH
 from .log_dock import LogDock
 from .notifications import JobNotifier
@@ -91,83 +92,45 @@ class MainWindow(QMainWindow):
         self.resize(1380, 900)
         self.setMinimumSize(1080, 720)
 
-        central = QWidget(self)
-        central.setObjectName("CentralRoot")
+        central = GlassBackdrop(self._current_theme(),self)
         self.setCentralWidget(central)
-        shell = QHBoxLayout(central)
-        shell.setContentsMargins(14, 14, 14, 14)
-        shell.setSpacing(12)
-
-        sidebar = QFrame()
-        sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(224)
-        side_layout = QVBoxLayout(sidebar)
-        side_layout.setContentsMargins(12, 14, 12, 12)
-        side_layout.setSpacing(4)
-
-        brand_row = QHBoxLayout()
-        brand_mark = QLabel()
-        brand_mark.setObjectName("BrandMark")
-        brand_mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        brand_mark.setFixedSize(52, 52)
-        brand_mark.setPixmap(QPixmap(str(LOGO_PATH)).scaled(
-            52, 52, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
-        ))
-        brand_text = QVBoxLayout()
-        brand_title = QLabel("РезняБот")
-        brand_title.setObjectName("AppTitle")
-        brand_subtitle = QLabel("на тиктоки")
-        brand_subtitle.setObjectName("Subtitle")
-        brand_text.addWidget(brand_title)
-        brand_text.addWidget(brand_subtitle)
-        brand_row.addWidget(brand_mark)
-        brand_row.addSpacing(9)
-        brand_row.addLayout(brand_text)
-        brand_row.addStretch(1)
-        side_layout.addLayout(brand_row)
-        side_layout.addSpacing(18)
-
-        for title, glyph, key in NAV_ITEMS:
-            button = QPushButton(f"{glyph}   {title}")
+        self.backdrop=central
+        shell=QVBoxLayout(central)
+        shell.setContentsMargins(26,16,26,10)
+        shell.setSpacing(6)
+        top=QFrame();top.setObjectName("Header")
+        top_layout=QHBoxLayout(top);top_layout.setContentsMargins(0,0,0,0);top_layout.setSpacing(4)
+        second=QFrame();second.setObjectName("Header")
+        header_layout=QHBoxLayout(second);header_layout.setContentsMargins(0,0,0,0);header_layout.setSpacing(4)
+        for i,(title,_glyph,key) in enumerate(NAV_ITEMS):
+            button=QPushButton(title)
             button.setObjectName("NavButton")
-            button.setProperty("active", "false")
-            button.setMinimumHeight(38)
-            button.clicked.connect(lambda checked=False, page_key=key: self.show_page(page_key))
-            self.nav_buttons[key] = button
-            side_layout.addWidget(button)
-        side_layout.addStretch(1)
-
-        side_credit = QLabel("навайбкодил 4hemuz4")
-        side_credit.setObjectName("BrandCredit")
-        side_credit.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        side_layout.addSpacing(8)
-        side_layout.addWidget(side_credit)
-        shell.addWidget(sidebar)
-
-        right = QWidget()
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(0)
-        header = QFrame()
-        header.setObjectName("Header")
-        header.setFixedHeight(54)
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(12, 0, 12, 0)
-        self.header_title = QLabel("Обзор")
-        self.header_title.setObjectName("HeaderTitle")
-        header_layout.addWidget(self.header_title)
-        header_layout.addStretch(1)
-        self.theme_button = QPushButton()
+            button.setProperty("active","false")
+            button.setMinimumHeight(36)
+            button.clicked.connect(lambda checked=False,page_key=key:self.show_page(page_key))
+            self.nav_buttons[key]=button
+            (top_layout if i<5 else header_layout).addWidget(button)
+        top_layout.addStretch(1)
+        brand_mark=QLabel();brand_mark.setObjectName("BrandMark")
+        brand_mark.setAlignment(Qt.AlignmentFlag.AlignCenter);brand_mark.setFixedSize(34,34)
+        brand_mark.setPixmap(QPixmap(str(LOGO_PATH)).scaled(
+            34,34,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
+        brand_text=QVBoxLayout();brand_text.setSpacing(0)
+        brand_title=QLabel("РезняБот");brand_title.setObjectName("AppTitle")
+        brand_subtitle=QLabel("на тиктоки");brand_subtitle.setObjectName("BrandCredit")
+        brand_text.addWidget(brand_title);brand_text.addWidget(brand_subtitle)
+        top_layout.addWidget(brand_mark);top_layout.addLayout(brand_text)
+        top_layout.addSpacing(8)
+        self.theme_button=QPushButton()
         self.theme_button.setObjectName("ThemeToggle")
-        self.theme_button.setMinimumHeight(36)
+        self.theme_button.setMinimumHeight(34)
         self.theme_button.clicked.connect(self._toggle_theme)
-        header_layout.addWidget(self.theme_button)
-        local_badge = QLabel("4hemuz4")
-        local_badge.setObjectName("LocalBadge")
-        header_layout.addSpacing(12)
-        header_layout.addWidget(local_badge)
-        right_layout.addWidget(header)
-
+        top_layout.addWidget(self.theme_button)
+        header_layout.addStretch(1)
+        side_credit=QLabel("навайбкодил 4hemuz4")
+        side_credit.setObjectName("BrandCredit")
+        header_layout.addWidget(side_credit)
+        shell.addWidget(top);shell.addWidget(second)
         self.stack = QStackedWidget()
         self.dashboard = DashboardPage(database, config)
         self.new_task = NewTaskPage(self.job_service, config)
@@ -197,8 +160,7 @@ class MainWindow(QMainWindow):
         }
         for key, page in pages.items():
             self.page_indices[key] = self.stack.addWidget(page)
-        right_layout.addWidget(self.stack, 1)
-        shell.addWidget(right, 1)
+        shell.addWidget(self.stack,1)
 
         self.log_dock = LogDock(self)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.log_dock)
@@ -208,7 +170,7 @@ class MainWindow(QMainWindow):
         self.log_button.setToolTip("Открыть журнал работы и ошибок")
         self.log_button.toggled.connect(self.log_dock.setVisible)
         self.log_dock.visibilityChanged.connect(self.log_button.setChecked)
-        header_layout.insertWidget(2, self.log_button)
+        header_layout.addWidget(self.log_button)
         self.resizeDocks([self.log_dock], [220], Qt.Orientation.Vertical)
 
         self.statusBar().showMessage("Готово · локальная база данных подключена")
@@ -254,10 +216,10 @@ class MainWindow(QMainWindow):
 
     def _sync_theme_button(self) -> None:
         if self._current_theme() == "dark":
-            self.theme_button.setText("☀  Светлая тема")
+            self.theme_button.setText("Светлая тема")
             self.theme_button.setToolTip("Переключить приложение на светлую тему")
         else:
-            self.theme_button.setText("◐  Тёмная тема")
+            self.theme_button.setText("Тёмная тема")
             self.theme_button.setToolTip("Переключить приложение на тёмную тему")
 
     def _apply_theme(self, theme: str) -> None:
@@ -266,6 +228,7 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(stylesheet_for_theme(selected))
+        self.backdrop.set_theme(selected)
         self._sync_theme_button()
 
     def _toggle_theme(self) -> None:
@@ -282,7 +245,7 @@ class MainWindow(QMainWindow):
         if self.stack.currentWidget() is self.clips and key != "clips":
             self.clips.deactivate()
         self.stack.setCurrentIndex(self.page_indices[key])
-        self.header_title.setText(PAGE_TITLES[key])
+        self.setWindowTitle(f"{APP_NAME} — {PAGE_TITLES[key]} — {__version__}")
         for nav_key, button in self.nav_buttons.items():
             value="true" if nav_key == key else "false"
             if button.property("active") != value:

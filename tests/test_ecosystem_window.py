@@ -9,6 +9,7 @@ try:
     from PySide6.QtWidgets import QApplication
     from clipbot.ui.main_window import MainWindow, NAV_ITEMS
     from clipbot.ui.styles import stylesheet_for_theme
+    from clipbot.ui.glass import GlassPanel
     from clipbot.database import Database
     from clipbot.config import ConfigStore
 except ImportError:
@@ -29,10 +30,20 @@ class EcosystemWindowTests(unittest.TestCase):
             with patch("clipbot.ui.main_window.runtime") as owned, patch("clipbot.ui.update_ui.UpdateController.check"):
                 window=MainWindow(db,cfg)
                 window.resize(1080,720);window.show();self.app.processEvents()
+                self.assertTrue(any(plate.isVisible() for plate in window.findChildren(GlassPanel)))
+                start_generation=window.backdrop.generation
                 for _,_,key in NAV_ITEMS:
                     window.show_page(key);self.app.processEvents()
                     self.assertEqual(window.stack.currentIndex(),window.page_indices[key])
                     self.assertEqual(window.nav_buttons[key].property("active"),"true")
+                    button=window.nav_buttons[key]
+                    self.assertTrue(button.parentWidget().rect().contains(button.geometry()))
+                    self.assertEqual(window.backdrop.generation,start_generation)
+                window._apply_theme("light");self.app.processEvents()
+                self.assertEqual(window.backdrop.theme,"light")
+                self.assertEqual(window.backdrop.generation,start_generation+1)
+                window._apply_theme("dark");self.app.processEvents()
+                self.assertEqual(window.backdrop.generation,start_generation+2)
                 worker=Mock()
                 worker.isRunning.return_value=True
                 window.worker=worker

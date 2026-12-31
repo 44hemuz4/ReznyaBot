@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
+from ..glass import GlassPanel
 
 
 def page_heading(title: str, subtitle: str) -> QVBoxLayout:
@@ -12,16 +13,16 @@ def page_heading(title: str, subtitle: str) -> QVBoxLayout:
     description.setObjectName("Subtitle")
     description.setWordWrap(True)
     layout.addWidget(heading)
-    layout.addWidget(description)
-    layout.addSpacing(9)
+    if subtitle:layout.addWidget(description)
+    layout.addSpacing(7)
     return layout
 
 
 def panel(title: str | None = None, parent: QWidget | None = None) -> tuple[QFrame, QVBoxLayout]:
-    frame = QFrame(parent)
+    frame = GlassPanel(parent)
     frame.setObjectName("Panel")
     layout = QVBoxLayout(frame)
-    layout.setContentsMargins(18, 16, 18, 16)
+    layout.setContentsMargins(24, 18, 24, 18)
     layout.setSpacing(10)
     if title:
         label = QLabel(title)
