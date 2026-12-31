@@ -18,7 +18,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "layout_v028": True,
     "theme": "dark",  # dark | light
     "desktop_notifications": True,
-    "close_to_tray": True,
+    "close_to_tray": False,
     "game_pause": False,
     "game_processes": "dota2.exe, cs2.exe, minecraft.windows.exe",
     "feed_repeat": False,
@@ -58,6 +58,7 @@ class ConfigStore:
                 if not raw.get("layout_v028") and raw.get("vertical_layout_mode", "center") == "center":
                     self.data.update(vertical_layout_mode="panel", avatar_rect=[0, 62, 33, 38], avatar_height=37)
                 self.data["layout_v028"] = True
+                self.data["close_to_tray"] = False
                 if self.data.get("theme") not in {"dark", "light"}:
                     self.data["theme"] = "dark"
         except (OSError, json.JSONDecodeError):

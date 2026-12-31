@@ -7,6 +7,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+from ..runtime_processes import runtime
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -255,7 +256,7 @@ class ClipProcessingWorker(QThread):
         return source_path, download_info
 
     def _run_ffmpeg(self, command: list[str], stage: str, cwd=None) -> None:
-        process = subprocess.Popen(
+        process = runtime.popen(
             command,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,

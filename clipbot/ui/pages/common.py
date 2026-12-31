@@ -13,7 +13,7 @@ def page_heading(title: str, subtitle: str) -> QVBoxLayout:
     description.setWordWrap(True)
     layout.addWidget(heading)
     layout.addWidget(description)
-    layout.addSpacing(15)
+    layout.addSpacing(9)
     return layout
 
 
@@ -21,8 +21,8 @@ def panel(title: str | None = None, parent: QWidget | None = None) -> tuple[QFra
     frame = QFrame(parent)
     frame.setObjectName("Panel")
     layout = QVBoxLayout(frame)
-    layout.setContentsMargins(17, 15, 17, 15)
-    layout.setSpacing(11)
+    layout.setContentsMargins(18, 16, 18, 16)
+    layout.setSpacing(10)
     if title:
         label = QLabel(title)
         label.setObjectName("SectionTitle")

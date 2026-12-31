@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import os
 import subprocess
+from ..runtime_processes import runtime
 import tempfile
 from pathlib import Path
 import numpy as np
@@ -15,7 +16,7 @@ def _flags():
 
 def _run(command, check):
     with tempfile.TemporaryFile() as err:
-        p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=err, creationflags=_flags())
+        p = runtime.popen(command, stdout=subprocess.PIPE, stderr=err, creationflags=_flags())
         try:
             while True:
                 check()
@@ -44,7 +45,7 @@ def scan_visual(ffmpeg, source, check, report=lambda _: None, interval=2):
            "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"]
     # Disk-backed stream avoids unbounded memory or a blocked pipe on cancellation.
     with tempfile.TemporaryFile() as raw, tempfile.TemporaryFile() as err:
-        p = subprocess.Popen(cmd, stdout=raw, stderr=err, creationflags=_flags())
+        p = runtime.popen(cmd, stdout=raw, stderr=err, creationflags=_flags())
         rows = []
         previous = None
         try:

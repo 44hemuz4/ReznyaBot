@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import time
 from time import monotonic
 import psutil
 import threading
@@ -13,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME, __version__
+from ..runtime_processes import runtime
 from ..config import ConfigStore
 from ..database import Database
 from ..processing.clip_worker import ClipProcessingWorker
@@ -72,11 +75,13 @@ class MainWindow(QMainWindow):
         self.run_queue_requested = False
         self.last_worker_message = ""
         self._exit_requested=False
+        self._closing=False
         self._game_wait=False
         self._started_at=monotonic()
         self._active_progress=0
         self._progress_anchor=None
         self._active_stage="Нет активной обработки"
+        self._last_queue_refresh=0
         self._game_paused_job=None
         self._gpu_metrics="GPU —"
         self._gpu_poll=None
@@ -90,15 +95,15 @@ class MainWindow(QMainWindow):
         central.setObjectName("CentralRoot")
         self.setCentralWidget(central)
         shell = QHBoxLayout(central)
-        shell.setContentsMargins(0, 0, 0, 0)
-        shell.setSpacing(0)
+        shell.setContentsMargins(14, 14, 14, 14)
+        shell.setSpacing(12)
 
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
         sidebar.setFixedWidth(224)
         side_layout = QVBoxLayout(sidebar)
-        side_layout.setContentsMargins(15, 20, 15, 17)
-        side_layout.setSpacing(7)
+        side_layout.setContentsMargins(12, 14, 12, 12)
+        side_layout.setSpacing(4)
 
         brand_row = QHBoxLayout()
         brand_mark = QLabel()
@@ -122,32 +127,16 @@ class MainWindow(QMainWindow):
         side_layout.addLayout(brand_row)
         side_layout.addSpacing(18)
 
-        group_label = QLabel("РАБОЧЕЕ ПРОСТРАНСТВО")
-        group_label.setObjectName("BrandGroup")
-        side_layout.addWidget(group_label)
-
         for title, glyph, key in NAV_ITEMS:
             button = QPushButton(f"{glyph}   {title}")
             button.setObjectName("NavButton")
             button.setProperty("active", "false")
-            button.setMinimumHeight(42)
+            button.setMinimumHeight(38)
             button.clicked.connect(lambda checked=False, page_key=key: self.show_page(page_key))
             self.nav_buttons[key] = button
             side_layout.addWidget(button)
         side_layout.addStretch(1)
 
-        side_note = QFrame()
-        side_note.setObjectName("PanelSoft")
-        note_layout = QVBoxLayout(side_note)
-        note_layout.setContentsMargins(11, 10, 11, 10)
-        note_title = QLabel("Работает локально")
-        note_title.setObjectName("SideNoteTitle")
-        note_desc = QLabel("Загрузка источников требует интернет. Анализ и монтаж выполняются на этом ПК.")
-        note_desc.setObjectName("Subtitle")
-        note_desc.setWordWrap(True)
-        note_layout.addWidget(note_title)
-        note_layout.addWidget(note_desc)
-        side_layout.addWidget(side_note)
         side_credit = QLabel("навайбкодил 4hemuz4")
         side_credit.setObjectName("BrandCredit")
         side_credit.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -161,9 +150,9 @@ class MainWindow(QMainWindow):
         right_layout.setSpacing(0)
         header = QFrame()
         header.setObjectName("Header")
-        header.setFixedHeight(62)
+        header.setFixedHeight(54)
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(25, 0, 25, 0)
+        header_layout.setContentsMargins(12, 0, 12, 0)
         self.header_title = QLabel("Обзор")
         self.header_title.setObjectName("HeaderTitle")
         header_layout.addWidget(self.header_title)
@@ -173,7 +162,7 @@ class MainWindow(QMainWindow):
         self.theme_button.setMinimumHeight(36)
         self.theme_button.clicked.connect(self._toggle_theme)
         header_layout.addWidget(self.theme_button)
-        local_badge = QLabel("●  Локальный режим")
+        local_badge = QLabel("4hemuz4")
         local_badge.setObjectName("LocalBadge")
         header_layout.addSpacing(12)
         header_layout.addWidget(local_badge)
@@ -288,16 +277,18 @@ class MainWindow(QMainWindow):
         self._apply_theme(selected)
 
     def show_page(self, key: str) -> None:
-        if key not in self.page_indices:
+        if self._closing or key not in self.page_indices:
             return
         if self.stack.currentWidget() is self.clips and key != "clips":
             self.clips.deactivate()
         self.stack.setCurrentIndex(self.page_indices[key])
         self.header_title.setText(PAGE_TITLES[key])
         for nav_key, button in self.nav_buttons.items():
-            button.setProperty("active", "true" if nav_key == key else "false")
-            button.style().unpolish(button)
-            button.style().polish(button)
+            value="true" if nav_key == key else "false"
+            if button.property("active") != value:
+                button.setProperty("active",value)
+                button.style().unpolish(button)
+                button.style().polish(button)
         page = self.stack.currentWidget()
         if key == "clips":
             self.clips.activate()
@@ -320,6 +311,8 @@ class MainWindow(QMainWindow):
         except (psutil.Error,OSError): return False
 
     def _monitor_work(self):
+        if self._closing: return
+        runtime.collect()
         active=bool(self.worker and self.worker.isRunning())
         game=self._game_running()
         if game and active and not self.worker.cancel_event.is_set():
@@ -368,6 +361,7 @@ class MainWindow(QMainWindow):
         self._exit_requested=False
 
     def _start_queue(self) -> None:
+        if self._closing: return
         if self.publishing.ai_busy:
             self.statusBar().showMessage("Сначала дождись AI-заполнения в публикации или отмени его.", 6000)
             return
@@ -382,7 +376,7 @@ class MainWindow(QMainWindow):
         self._start_next_job()
 
     def _start_next_job(self) -> None:
-        if not self.run_queue_requested or (self.worker and self.worker.isRunning()) or self.publishing.ai_busy:
+        if self._closing or not self.run_queue_requested or (self.worker and self.worker.isRunning()) or self.publishing.ai_busy:
             return
         if self._game_running():
             self.run_queue_requested=False; self._game_wait=True; self.queue.set_processing(False)
@@ -411,13 +405,15 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Обработка задания {job['id'][:8]} · {job['source'].upper()}")
 
     def _on_job_progress(self, _job_id: str, progress: int, stage: str) -> None:
+        if self._closing: return
         now=monotonic()
         if self._progress_anchor is None or progress<self._active_progress or (progress-self._active_progress>=20 and now-self._progress_anchor[0]<10):
             self._progress_anchor=(now,progress)
         self._active_progress=progress; self._active_stage=stage
         self.queue.active_progress(progress,stage)
         self.statusBar().showMessage(f"{stage} · {progress}%")
-        self.queue.refresh()
+        if now-self._last_queue_refresh>=1:
+            self.queue.refresh(); self._last_queue_refresh=now
 
     def _test_notification(self) -> None:
         if self.notifier.test_message():
@@ -428,12 +424,12 @@ class MainWindow(QMainWindow):
     def _on_job_completed(self, job_id: str, count: int) -> None:
         self.last_worker_message = f"Готово: создано клипов — {count}. Задание {job_id[:8]}."
         logger.info(self.last_worker_message)
-        self.notifier.completed(job_id, count)
+        if not self._closing: self.notifier.completed(job_id, count)
 
     def _on_job_failed(self, job_id: str, error: str) -> None:
         self.last_worker_message = f"Ошибка задания {job_id[:8]}: {error}"
         logger.error(self.last_worker_message)
-        self.notifier.failed(job_id)
+        if not self._closing: self.notifier.failed(job_id)
 
     def _on_job_cancelled(self, job_id: str) -> None:
         self.last_worker_message = f"Задание {job_id[:8]} на паузе." if self.worker and self.worker.pause_requested else f"Обработка задания {job_id[:8]} отменена."
@@ -444,6 +440,7 @@ class MainWindow(QMainWindow):
         if worker is not None:
             worker.deleteLater()
         self.worker = None
+        if self._closing: return
         self.queue.active_progress(self._active_progress,self.last_worker_message or "Нет активной обработки")
         self.queue.refresh()
         self.dashboard.refresh()
@@ -551,42 +548,52 @@ class MainWindow(QMainWindow):
         self.learning.refresh()
         self.library.refresh()
 
-    def closeEvent(self, event) -> None:
-        if not self._exit_requested and self.config.get("close_to_tray",True) and self.notifier.tray.isSystemTrayAvailable():
-            self.notifier.tray.show()
-            self.clips.deactivate()
-            self.hide()
-            event.ignore()
+    def _active_shutdown_tasks(self):
+        return [t for t in (self.worker,self.publishing.task,self.updates.task)
+                if t is not None and t.isRunning()]
+
+    def _finish_shutdown(self):
+        if getattr(self,"_shutdown_complete",False): return
+        if self._active_shutdown_tasks():
+            runtime.collect()
             return
-        if self.updates.task and self.updates.task.isRunning():
-            QMessageBox.information(self, "Обновления", "Дождись завершения проверки или загрузки.")
-            event.ignore()
-            return
-        if self.publishing.ai_busy or (self.publishing.task and self.publishing.task.isRunning()):
-            QMessageBox.information(self, "Публикация", "Дождись завершения операции публикации или отмени AI-заполнение перед закрытием.")
-            event.ignore()
-            return
-        if self.worker and self.worker.isRunning():
-            answer = QMessageBox.question(
-                self,
-                "Обработка ещё выполняется",
-                "Поставить текущее задание на паузу и закрыть РезняБот? Продолжишь в очереди после запуска.",
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                event.ignore()
-                return
-            self.run_queue_requested = False
-            self.worker.pause()
-            self.statusBar().showMessage("Ожидаю безопасного завершения фоновой задачи…")
-            if not self.worker.wait(60_000):
-                QMessageBox.warning(
-                    self,
-                    "Обработка ещё не остановилась",
-                    "РезняБот пока продолжает работу, чтобы не оборвать файл или базу данных. Дождись завершения текущего этапа и закрой окно ещё раз.",
-                )
-                event.ignore()
-                return
+        self._shutdown_timer.stop()
         self.publishing._store_draft()
         self.notifier.tray.hide()
-        event.accept()
+        # Terminate only helpers owned by this process, even if a runner
+        # failed to exit after its main task completed.
+        runtime.terminate()
+        self._shutdown_complete=True
+        self.close()
 
+    def closeEvent(self, event) -> None:
+        if getattr(self,"_shutdown_complete",False):
+            event.accept(); return
+        event.ignore()
+        if self._closing: return
+        self._closing=True
+        self.run_queue_requested=False; self._game_wait=False
+        self._monitor_timer.stop()
+        self.clips.deactivate()
+        self.publishing._store_draft()
+        self.notifier.tray.hide()
+        self.setEnabled(False)
+        self.statusBar().showMessage("Сохраняю задачу и завершаю фоновые процессы…")
+        runtime.begin_close()
+        if self.worker and self.worker.isRunning(): self.worker.pause()
+        self.publishing.cancel_ai()
+        self.updates.cancel()
+        # Keep the window visible during cleanup instead of hiding a process
+        # which may still be busy with a model or network call.
+        self._shutdown_timer=QTimer(self)
+        self._shutdown_timer.setInterval(250)
+        self._shutdown_timer.timeout.connect(self._finish_shutdown)
+        self._shutdown_timer.start()
+        def watchdog():
+            time.sleep(20)
+            # If a native worker is stuck, OS exit releases RAM and the next
+            # startup recovers running jobs from the transactional database.
+            runtime.terminate()
+            os._exit(0)
+        threading.Thread(target=watchdog,daemon=True,name="ReznyaBot-exit-guard").start()
+        QTimer.singleShot(0,self._finish_shutdown)

@@ -64,12 +64,7 @@ class SettingsPage(QWidget):
         self.notifications_check.toggled.connect(self._save_notifications)
         content_layout.addWidget(notifications)
         comfort, comfort_layout=panel("Работа в фоне и игровой режим",self)
-        tray=QCheckBox("При закрытии окна сворачивать в системный трей")
-        tray.setChecked(bool(config.get("close_to_tray",True)))
-        def tray_changed(value):
-            config.set("close_to_tray",value); self.notifications_changed.emit()
-        tray.toggled.connect(tray_changed)
-        comfort_layout.addWidget(tray)
+        comfort_layout.addWidget(muted_label("Крестик полностью завершает работу. Для фоновой обработки оставь окно свёрнутым."))
         game=QCheckBox("Автоматически ставить обработку на паузу в игре")
         game.setChecked(bool(config.get("game_pause",False)))
         game.toggled.connect(lambda checked:config.set("game_pause",checked))

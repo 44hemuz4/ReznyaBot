@@ -1,54 +1,26 @@
-"""Theme styles for ReznyaBot, built from the Color Hunt palette."""
+"""Midnight Ember shared design system for ReznyaBot."""
 
 PALETTE = {
-    "cyan": "#08D9D6",
-    "ink": "#252A34",
-    "pink": "#FF2E63",
-    "paper": "#EAEAEA",
+    "cyan": "#61C3B0", "ink": "#151E23", "pink": "#ED806D", "paper": "#EFF3F2"
 }
-
 THEMES = {
     "dark": {
-        "background": PALETTE["ink"],
-        "surface": "#2D3440",
-        "surface_alt": "#343C49",
-        "surface_input": "#202630",
-        "surface_hover": "#3B4552",
-        "border": "#46515F",
-        "text": PALETTE["paper"],
-        "muted": "#B8C0CA",
-        "primary": PALETTE["cyan"],
-        "primary_hover": "#38E5E2",
-        "primary_text": PALETTE["ink"],
-        "accent": PALETTE["pink"],
-        "accent_soft": "#512A3A",
-        "video": "#11151B",
-        "paper": PALETTE["paper"],
-        "scroll_track": "#202630",
-        "scroll_handle": "#566170",
-        "selection": "#087F83",
-        "success": "#65D6B0",
+        "background": "#151E23", "sidebar": "#1B282D", "surface": "#243237",
+        "surface_alt": "#304147", "surface_input": "#18252A", "surface_hover": "#35484D",
+        "border": "#35464C", "text": "#EFF3F2", "muted": "#B2C2C5",
+        "primary": "#ED806D", "primary_hover": "#F39886", "primary_text": "#151E23",
+        "accent": "#61C3B0", "accent_soft": "#344B4C", "video": "#11191D",
+        "paper": "#EFF3F2", "scroll_track": "#18252A", "scroll_handle": "#4D6569",
+        "selection": "#344B4C", "success": "#61C3B0", "danger": "#CB5D58",
     },
     "light": {
-        "background": PALETTE["paper"],
-        "surface": "#FFFFFF",
-        "surface_alt": "#F4F6F7",
-        "surface_input": "#FFFFFF",
-        "surface_hover": "#E0E7E9",
-        "border": "#CBD4D8",
-        "text": PALETTE["ink"],
-        "muted": "#58636E",
-        "primary": PALETTE["cyan"],
-        "primary_hover": "#32E5E2",
-        "primary_text": PALETTE["ink"],
-        "accent": PALETTE["pink"],
-        "accent_soft": "#FFE0E9",
-        "video": "#11151B",
-        "paper": PALETTE["paper"],
-        "scroll_track": "#E0E5E7",
-        "scroll_handle": "#AAB5BB",
-        "selection": "#79D9D6",
-        "success": "#147E65",
+        "background": "#EFF3F2", "sidebar": "#E2EAE7", "surface": "#FFFFFF",
+        "surface_alt": "#EAF0EE", "surface_input": "#F6F9F8", "surface_hover": "#DCE7E3",
+        "border": "#C8D6D2", "text": "#151E23", "muted": "#4E6567",
+        "primary": "#ED806D", "primary_hover": "#F39886", "primary_text": "#151E23",
+        "accent": "#246D60", "accent_soft": "#D9EDE7", "video": "#11191D",
+        "paper": "#EFF3F2", "scroll_track": "#E1E9E6", "scroll_handle": "#A0B7B0",
+        "selection": "#BFE2D9", "success": "#246D60", "danger": "#B94C49",
     },
 }
 
@@ -64,16 +36,16 @@ QWidget {{
 }}
 QLabel, QCheckBox, QRadioButton, QGroupBox {{ background-color: transparent; }}
 QMainWindow, QWidget#CentralRoot {{ background: {t['background']}; }}
-QFrame#Sidebar {{ background: {t['surface']}; border-right: 1px solid {t['border']}; }}
-QFrame#Header {{ background: {t['surface']}; border-bottom: 1px solid {t['border']}; }}
+QFrame#Sidebar {{ background: {t['sidebar']}; border: 0; border-radius: 14px; }}
+QFrame#Header {{ background: {t['background']}; border-bottom: 1px solid {t['border']}; }}
 QFrame#Panel, QFrame#MetricCard {{
     background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 14px;
 }}
 QFrame#VideoSurface {{ background: {t['video']}; border: 1px solid {t['border']}; border-radius: 12px; }}
 QFrame#PanelSoft {{ background: {t['surface_alt']}; border: 1px solid {t['border']}; border-radius: 12px; }}
 QLabel#PanelHint {{ background: {t['surface_alt']}; border: 1px solid {t['border']}; border-radius: 9px; padding: 10px; }}
-QLabel#AppTitle {{ font-size: 22px; font-weight: 800; color: {t['text']}; }}
-QLabel#PageTitle {{ font-size: 28px; font-weight: 750; color: {t['text']}; }}
+QLabel#AppTitle {{ font-size: 22px; font-weight: 800; color: {t['primary']}; }}
+QLabel#PageTitle {{ font-size: 26px; font-weight: 750; color: {t['text']}; }}
 QLabel#Subtitle {{ color: {t['muted']}; font-size: 14px; }}
 QLabel#MetricValue {{ font-size: 25px; font-weight: 750; color: {t['text']}; }}
 QLabel#MetricCaption {{ color: {t['muted']}; font-size: 13px; }}
@@ -97,17 +69,17 @@ QPushButton#PrimaryButton {{ background: {t['primary']}; border: 1px solid {t['p
 QPushButton#PrimaryButton:hover {{ background: {t['primary_hover']}; }}
 QPushButton#SuccessButton {{ background: #23834C; color: white; border: 1px solid #23834C; }}
 QPushButton#SuccessButton:hover {{ background: #196C3C; }}
-QPushButton#WarningButton {{ background: #E9B949; color: #252A34; border: 1px solid #E9B949; }}
+QPushButton#WarningButton {{ background: #E4BB80; color: #151E23; border: 1px solid #E4BB80; }}
 QPushButton#WarningButton:hover {{ background: #F4CC65; }}
-QPushButton#DangerButton {{ background: #FF2E63; color: #252A34; border: 1px solid #FF2E63; }}
+QPushButton#DangerButton {{ background: {t['danger']}; color: white; border: 1px solid {t['danger']}; }}
 QPushButton#ThemeToggle {{ background: {t['surface_alt']}; border-color: {t['primary']}; font-weight: 700; }}
-QPushButton#DangerButton:hover {{ background: #FF6289; }}
+QPushButton#DangerButton:hover {{ background: {t['danger']}; }}
 QPushButton#PrimaryButton:disabled, QPushButton#SuccessButton:disabled, QPushButton#WarningButton:disabled, QPushButton#DangerButton:disabled {{ background: {t['surface_alt']}; color: {t['muted']}; border-color: {t['border']}; }}
 QPushButton#LikeButton {{ background: {t['accent_soft']}; border-color: {t['accent']}; color: {t['accent']}; font-size: 16px; }}
 QPushButton#DislikeButton {{ background: {t['surface_alt']}; border-color: {t['border']}; color: {t['text']}; font-size: 16px; }}
 QPushButton#NavButton {{ text-align: left; padding: 12px 14px; border: 1px solid transparent; background: transparent; color: {t['muted']}; font-weight: 650; font-size: 14px; }}
 QPushButton#NavButton:hover {{ background: {t['surface_alt']}; color: {t['text']}; }}
-QPushButton#NavButton[active="true"] {{ background: {t['accent_soft']}; border: 1px solid {t['accent']}; color: {t['accent']}; }}
+QPushButton#NavButton[active="true"] {{ background: {t['accent_soft']}; border: 1px solid transparent; color: {t['accent']}; }}
 QLineEdit, QComboBox, QSpinBox, QTextEdit, QPlainTextEdit, QTableWidget {{
     background: {t['surface_input']}; color: {t['text']}; border: 1px solid {t['border']};
     border-radius: 8px; padding: 9px 11px; font-size: 14px; selection-background-color: {t['selection']};

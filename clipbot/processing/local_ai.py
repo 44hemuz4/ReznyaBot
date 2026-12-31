@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+from ..runtime_processes import runtime
 import threading
 import time
 from urllib.request import Request, build_opener, ProxyHandler
@@ -67,7 +68,7 @@ class LocalAI:
             winget=shutil.which("winget")
             if winget:
                 self.progress("Установка Ollama (однократно)…")
-                p=subprocess.Popen([winget,"install","--id","Ollama.Ollama","--exact","--silent",
+                p=runtime.popen([winget,"install","--id","Ollama.Ollama","--exact","--silent",
                     "--accept-package-agreements","--accept-source-agreements","--disable-interactivity"],
                     stdout=self.logfile,stderr=self.logfile,creationflags=_flags())
                 _wait(p,self.check)
@@ -79,7 +80,7 @@ class LocalAI:
         root=MODELS_DIR/"ollama"; root.mkdir(parents=True,exist_ok=True)
         env=dict(os.environ, OLLAMA_HOST=f"127.0.0.1:{port}", OLLAMA_MODELS=str(root),
                  OLLAMA_NO_CLOUD="1", OLLAMA_NUM_PARALLEL="1", OLLAMA_MAX_LOADED_MODELS="1")
-        self.server=subprocess.Popen([binary,"serve"],env=env,stdout=self.logfile,stderr=self.logfile,creationflags=_flags())
+        self.server=runtime.popen([binary,"serve"],env=env,stdout=self.logfile,stderr=self.logfile,creationflags=_flags())
         for _ in range(100):
             self.check()
             if self.server.poll() is not None: raise RuntimeError("Ollama не запустился (см. logs/ollama.log)")
@@ -93,7 +94,7 @@ class LocalAI:
             self.progress(f"Загрузка модели {self.model} (несколько ГБ, один раз)…")
             if shutil.disk_usage(root).free < (9 if self.model.endswith("7b") else 6)*1024**3:
                 raise RuntimeError("Не хватает диска для модели анализа")
-            p=subprocess.Popen([binary,"pull",self.model],env=env,stdout=self.logfile,stderr=self.logfile,creationflags=_flags())
+            p=runtime.popen([binary,"pull",self.model],env=env,stdout=self.logfile,stderr=self.logfile,creationflags=_flags())
             _wait(p,self.check)
         return self
 

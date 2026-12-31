@@ -1,4 +1,5 @@
 from pathlib import Path
+from threading import Event
 from PySide6.QtCore import QThread, Signal, QTimer, Qt
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
@@ -52,38 +53,49 @@ class UpdateDialog(QDialog):
 class UpdateTask(QThread):
     result=Signal(object); error=Signal(str)
     def __init__(self, info=None):
-        super().__init__(); self.info=info
+        super().__init__(); self.info=info; self.stop=Event()
     def run(self):
         try:
-            if self.info is None: self.result.emit(updater.check(__version__))
+            if self.info is None: self.result.emit(updater.check(__version__,stop=self.stop))
             else:
                 path=PROJECT_ROOT/'logs'/'pending-update.zip'
                 partial=path.with_suffix('.part')
-                updater.download(self.info,partial)
+                updater.download(self.info,partial,stop=self.stop)
+                if self.stop.is_set(): partial.unlink(missing_ok=True); return
                 partial.replace(path)
                 self.result.emit(path)
-        except Exception as e: self.error.emit(str(e))
+        except Exception as e:
+            if self.info is not None:
+                (PROJECT_ROOT/'logs'/'pending-update.part').unlink(missing_ok=True)
+            if not self.stop.is_set(): self.error.emit(str(e))
 
 class UpdateController:
     def __init__(self, window, layout):
-        self.window=window; self.task=None; self.manual=False
+        self.window=window; self.task=None; self.manual=False; self.closing=False
         self.button=QPushButton('Проверить обновления'); layout.addWidget(self.button)
         self.button.clicked.connect(lambda: self.check(True))
         QTimer.singleShot(3000,lambda:self.check(False))
+    def cancel(self):
+        self.closing=True
+        if self.task: self.task.stop.set()
     def check(self, manual):
+        if self.closing: return
         if self.task and self.task.isRunning(): return
         self.manual=manual; self.start(None)
     def start(self, info):
+        if self.closing: return
         self.button.setEnabled(False); self.task=UpdateTask(info)
         self.task.result.connect(self.done); self.task.error.connect(self.error)
         self.task.finished.connect(lambda:self.button.setEnabled(True)); self.task.start()
     def error(self, msg):
+        if self.closing: return
         if self.manual: QMessageBox.warning(self.window,'Обновления',msg)
     def done(self, info):
+        if self.closing: return
         if isinstance(info,Path):
             if self.window._cleanup_busy():
-                QMessageBox.information(self.window,'Обновление','Архив скачан. Полностью выйди из программы (значок в трее → «Выйти») после завершения задач и запусти ярлык «РезняБот» или START.bat.'); return
-            QMessageBox.information(self.window,'Обновление','Архив проверен. Полностью выйди из программы (значок в трее → «Выйти») и запусти ярлык «РезняБот» или START.bat для установки.'); return
+                QMessageBox.information(self.window,'Обновление','Архив скачан. Полностью выйди из программы после завершения задач и запусти ярлык «РезняБот» или START.bat.'); return
+            QMessageBox.information(self.window,'Обновление','Архив проверен. Полностью выйди из программы и запусти ярлык «РезняБот» или START.bat для установки.'); return
         if info is None:
             if self.manual: QMessageBox.information(self.window,'Обновления','Установлена актуальная версия.')
             return

@@ -21,9 +21,11 @@ def version(s):
 def fetch(url):
     return urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent':'ReznyaBot-Updater','Accept':'application/vnd.github+json'}),timeout=30)
 
-def check(current):
+def check(current,stop=None):
+    if stop and stop.is_set(): raise InterruptedError("Обновление отменено.")
     with fetch(API) as response:
         release = json.load(response)
+    if stop and stop.is_set(): raise InterruptedError('Обновление отменено.')
     tag = release['tag_name']
     if version(tag) <= version(current):
         return None
@@ -34,7 +36,8 @@ def check(current):
             raise ValueError('Неожиданный адрес обновления')
     return tag, release.get('body',''), assets[name]['browser_download_url'], assets[name+'.sha256']['browser_download_url']
 
-def download(info, destination):
+def download(info, destination, stop=None):
+    if stop and stop.is_set(): raise InterruptedError("Обновление отменено.")
     tag, _, url, checksum = info
     with fetch(checksum) as r:
         expected = r.read(4096).decode().split()[0].lower()
@@ -44,9 +47,11 @@ def download(info, destination):
     with fetch(url) as r, open(destination,'wb') as out:
         total=0
         while chunk := r.read(1024*1024):
+            if stop and stop.is_set(): raise InterruptedError("Обновление отменено.")
             total += len(chunk)
             if total > 200*1024*1024: raise ValueError('Слишком большой архив')
             digest.update(chunk); out.write(chunk)
+    if stop and stop.is_set(): raise InterruptedError('Обновление отменено.')
     if digest.hexdigest()!=expected: raise ValueError('Контрольная сумма не совпадает')
     with zipfile.ZipFile(destination) as z:
         if version(z.read('VERSION').decode().strip()) != version(tag): raise ValueError('Версия архива не совпадает')

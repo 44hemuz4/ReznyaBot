@@ -5,7 +5,7 @@ import logging
 import sys
 import traceback
 
-from PySide6.QtCore import QLibraryInfo, QTranslator
+from PySide6.QtCore import QLibraryInfo, QTranslator, QLockFile
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -48,6 +48,13 @@ def main() -> int:
     configure_logging()
     sys.excepthook = _exception_hook
 
+    # Protect the queue and runtime from two simultaneous copies.
+    instance = QLockFile(str(PROJECT_ROOT / "data" / "reznyabot.lock"))
+    instance.setStaleLockTime(0)
+    if not instance.tryLock(0):
+        app = QApplication(sys.argv[:1])
+        QMessageBox.information(None, APP_NAME, "РезняБот уже запущен. Закрой предыдущее окно.")
+        return 0
     try:
         database = Database()
         recovered = database.recover_interrupted_jobs()

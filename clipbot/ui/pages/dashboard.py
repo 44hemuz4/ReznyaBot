@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
+from time import monotonic
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ...config import ConfigStore
@@ -18,6 +19,7 @@ class DashboardPage(QWidget):
         super().__init__()
         self.database = database
         self.config = config
+        self._snapshot=None;self._snapshot_at=0
         root = QVBoxLayout(self)
         root.setContentsMargins(26, 22, 26, 24)
         root.setSpacing(14)
@@ -39,9 +41,7 @@ class DashboardPage(QWidget):
         intro_title = QLabel("Найди лучшие моменты из своих видео")
         intro_title.setObjectName("IntroTitle")
         intro_text = muted_label(
-            "Добавь завершённую запись YouTube или Twitch. РезняБот скачает доступный VOD, "
-            "распознает речь, найдёт кандидатов и создаст первые клипы. "
-            "Отбор пока использует прозрачный базовый алгоритм; оценки сохраняются для будущего обучения."
+            "Добавь запись YouTube, Twitch или локальное видео. Нарезки появятся в ленте, где их можно оценить и подготовить к публикации."
         )
         intro_text.setMinimumHeight(52)
         start_button = QPushButton("＋  Новая задача")
@@ -73,7 +73,7 @@ class DashboardPage(QWidget):
             row.addWidget(value, 2)
             system_layout.addLayout(row)
         refresh = QPushButton("Обновить показатели")
-        refresh.clicked.connect(self.refresh_requested.emit)
+        refresh.clicked.connect(lambda: self.refresh(force=True))
         system_layout.addWidget(refresh)
         content.addWidget(system, 2)
         root.addLayout(content)
@@ -97,7 +97,7 @@ class DashboardPage(QWidget):
         layout.addWidget(label)
         return card, value
 
-    def refresh(self) -> None:
+    def refresh(self, force=False) -> None:
         counts = {row["status"]: row["amount"] for row in self.database.fetch_all(
             "SELECT status, COUNT(*) AS amount FROM jobs GROUP BY status"
         )}
@@ -110,7 +110,9 @@ class DashboardPage(QWidget):
         except OSError:
             pass
         self.clips_value.setText(str(videos))
-        snapshot = get_hardware_snapshot(PROJECT_ROOT)
+        if force or self._snapshot is None or monotonic()-self._snapshot_at>30:
+            self._snapshot=get_hardware_snapshot(PROJECT_ROOT);self._snapshot_at=monotonic()
+        snapshot=self._snapshot
         self.disk_value.setText(snapshot["disk_free"])
         for key, label in self.system_labels.items():
             label.setText(snapshot.get(key, "—"))
