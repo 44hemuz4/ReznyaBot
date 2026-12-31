@@ -35,6 +35,7 @@ from .pages.settings import SettingsPage
 from .pages.streamers import StreamersPage
 from .styles import stylesheet_for_theme
 from .glass import GlassBackdrop
+from .page_transition import PageTransition
 from .branding import LOGO_PATH, ICON_PATH
 from .log_dock import LogDock
 from .notifications import JobNotifier
@@ -206,6 +207,10 @@ class MainWindow(QMainWindow):
 
         self._active_page = None
         self._entering_page = False
+        self._waiting_page = None
+        self.page_transition = PageTransition(self.stack)
+        for key, page in (("clips", self.clips), ("library", self.library), ("diagnostics", self.diagnostics)):
+            page.content_ready.connect(lambda k=key: self._page_ready(k))
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.timeout.connect(self._refresh_current)
@@ -236,6 +241,7 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.setStyleSheet(stylesheet_for_theme(selected))
         self.backdrop.set_theme(selected)
+        self.page_transition.set_theme(selected)
         self._sync_theme_button()
 
     def _toggle_theme(self) -> None:
@@ -251,11 +257,14 @@ class MainWindow(QMainWindow):
             return
         if key == self._active_page:
             return
+        self.page_transition.begin(self._current_theme())
         if self.stack.currentWidget() is self.clips and key != "clips":
             self.clips.deactivate()
         self.stack.setCurrentIndex(self.page_indices[key])
         self._active_page = key
         self._entering_page = True
+        self._waiting_page = key
+        self.page_transition.raise_()
         self.setWindowTitle(f"{APP_NAME} — {PAGE_TITLES[key]} — {__version__}")
         for nav_key, button in self.nav_buttons.items():
             value="true" if nav_key == key else "false"
@@ -263,8 +272,8 @@ class MainWindow(QMainWindow):
                 button.setProperty("active",value)
                 button.style().unpolish(button)
                 button.style().polish(button)
-        # Let native Qt paint the new page before loading data. One timer
-        # makes rapid tab clicks cancel obsolete refreshes.
+        # Keep the flat cover raised while the destination is prepared.
+        # Rapid tab clicks cancel obsolete refreshes.
         self._refresh_timer.start(25)
 
     def _refresh_current(self):
@@ -272,12 +281,28 @@ class MainWindow(QMainWindow):
             return
         entering = self._entering_page
         self._entering_page = False
-        if self._active_page == "clips" and entering:
-            self.clips.activate()
-        else:
-            refresh = getattr(self.stack.currentWidget(), "refresh", None)
-            if callable(refresh):
-                refresh()
+        key = self._active_page
+        asynchronous = key in ("clips", "library", "diagnostics")
+        try:
+            if key == "clips" and entering:
+                self.clips.activate()
+            else:
+                refresh = getattr(self.stack.currentWidget(), "refresh", None)
+                if callable(refresh):
+                    refresh()
+        except Exception:
+            logger.exception("Page refresh failed: %s", key)
+            self.statusBar().showMessage("Не удалось обновить страницу. Попробуй снова.", 6000)
+            self._page_ready(key)
+        finally:
+            if entering and not asynchronous:
+                self._page_ready(key)
+
+    def _page_ready(self, key):
+        if (not self._closing and not self._entering_page and
+                self._active_page == self._waiting_page == key):
+            self._waiting_page = None
+            self.page_transition.reveal()
 
     def _refresh_visible(self, *keys):
         if not self._closing and self._active_page in keys:
@@ -550,6 +575,7 @@ class MainWindow(QMainWindow):
         self.run_queue_requested=False; self._game_wait=False
         self._monitor_timer.stop()
         self._refresh_timer.stop()
+        self.page_transition.finish()
         self.dashboard.probe.cancel()
         self.diagnostics.probe.cancel()
         self.clips.deactivate()

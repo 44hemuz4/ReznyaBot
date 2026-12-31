@@ -13,6 +13,7 @@ from .common import page_heading, panel
 class LibraryPage(QWidget):
     cleanup_requested = Signal(bool)
     scan_finished = Signal(object)
+    content_ready = Signal()
 
     def __init__(self, config: ConfigStore, library_service: LibraryService, defer_refresh=False) -> None:
         super().__init__()
@@ -90,7 +91,7 @@ class LibraryPage(QWidget):
     def _receive_scan(self, result):
         self._scan_running = False
         folder, rows, error = result
-        if not self.isVisible():
+        if self.isHidden():
             self._scan_again = False
             return
         if self._scan_again or folder != self.config.path_value("output_dir"):
@@ -99,9 +100,13 @@ class LibraryPage(QWidget):
             return
         if error:
             self.location_label.setText(f"Ошибка папки: {error}")
+            self.content_ready.emit()
             return
         self.location_label.setText(f"Папка экспорта: {folder}")
-        self._apply_scan(rows)
+        try:
+            self._apply_scan(rows)
+        finally:
+            self.content_ready.emit()
 
     def _apply_scan(self, rows):
         self.list_widget.setUpdatesEnabled(False)

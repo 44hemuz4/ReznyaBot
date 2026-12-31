@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QGridLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
@@ -17,6 +17,7 @@ from ..probe import BackgroundProbe
 
 
 class DiagnosticsPage(QWidget):
+    content_ready = Signal()
     def __init__(self, database: Database, config: ConfigStore) -> None:
         super().__init__()
         self.database = database
@@ -101,6 +102,7 @@ class DiagnosticsPage(QWidget):
         self.refresh_button.setEnabled(True)
         if error or result is None:
             self.values["db"].setText(f"Ошибка проверки: {error or 'отменено'}")
+            self.content_ready.emit()
             return
         snapshot,vision,runtime,db_status,log=result
         self.values["app"].setText(f"Версия {__version__}")
@@ -115,3 +117,4 @@ class DiagnosticsPage(QWidget):
         self.values["deno"].setToolTip(runtime["deno_path"] or "Deno не найден")
         self.values["db"].setText(db_status)
         self.log_view.setPlainText(log)
+        self.content_ready.emit()

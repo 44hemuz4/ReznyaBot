@@ -116,6 +116,7 @@ class ClipsPage(QWidget):
 
     feedback_saved = Signal()
     feed_loaded = Signal(object)
+    content_ready = Signal()
 
     def __init__(self, clip_service: ClipService, config=None, defer_refresh=False) -> None:
         super().__init__()
@@ -491,12 +492,16 @@ class ClipsPage(QWidget):
         if error:
             self.counter_label.setText("Не удалось обновить клипы")
             self.counter_label.setToolTip(error)
+            self.content_ready.emit()
             return
-        self.counter_label.setToolTip("")
-        self._apply_feed(result)
-        if self._feed_autoplay and self.player and self.current_clip_id():
-            self.player.play()
-        self._feed_autoplay = False
+        try:
+            self.counter_label.setToolTip("")
+            self._apply_feed(result)
+            if self._feed_autoplay and self.player and self.current_clip_id():
+                self.player.play()
+        finally:
+            self._feed_autoplay = False
+            self.content_ready.emit()
 
     def _apply_feed(self, result):
         previous_id = self.current_clip_id() or self._restore_id
