@@ -2,7 +2,7 @@ name: Build release
 on:
   push:
     branches: [main]
-    paths: [VERSION]
+    paths: [VERSION, CHANGELOG.md]
     tags:
       - 'v*.*.*'
   workflow_dispatch:
@@ -53,7 +53,10 @@ jobs:
             test "$GITHUB_REF_NAME" = "$tag"
           fi
           if git rev-parse --verify "refs/tags/$tag" >/dev/null 2>&1; then
-            test "$(git rev-parse "$tag^{commit}")" = "$(git rev-parse HEAD)"
+            if [[ "$(git rev-parse "$tag^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+              echo "Version $tag is already published; bump VERSION to release another commit."
+              exit 0
+            fi
           fi
           name="ReznyaBot_Desktop_v$version.zip"
           git archive --format=zip --output="$name" HEAD
