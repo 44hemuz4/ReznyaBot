@@ -224,7 +224,11 @@ class MainWindow(QMainWindow):
 
     def _apply_theme(self, theme: str) -> None:
         selected = theme if theme in {"dark", "light"} else "dark"
-        self.config.set("theme", selected)
+        if self.backdrop.theme == selected:
+            self._sync_theme_button()
+            return
+        if self.config.get("theme") != selected:
+            self.config.set("theme", selected)
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(stylesheet_for_theme(selected))
@@ -233,11 +237,11 @@ class MainWindow(QMainWindow):
 
     def _toggle_theme(self) -> None:
         selected = "light" if self._current_theme() == "dark" else "dark"
-        self.config.set("theme", selected)
         index = self.settings.theme_combo.findData(selected)
-        if index >= 0:
-            self.settings.theme_combo.setCurrentIndex(index)
-        self._apply_theme(selected)
+        if index >= 0 and index != self.settings.theme_combo.currentIndex():
+            self.settings.theme_combo.setCurrentIndex(index)  # emits theme_changed once
+        else:
+            self._apply_theme(selected)
 
     def show_page(self, key: str) -> None:
         if self._closing or key not in self.page_indices:
@@ -512,7 +516,7 @@ class MainWindow(QMainWindow):
         self.library.refresh()
 
     def _active_shutdown_tasks(self):
-        return [t for t in (self.worker,self.publishing.task,self.updates.task)
+        return [t for t in (self.worker,self.publishing.task,self.updates.task,self.dashboard.probe,self.diagnostics.probe)
                 if t is not None and t.isRunning()]
 
     def _finish_shutdown(self):
@@ -537,6 +541,8 @@ class MainWindow(QMainWindow):
         self._closing=True
         self.run_queue_requested=False; self._game_wait=False
         self._monitor_timer.stop()
+        self.dashboard.probe.cancel()
+        self.diagnostics.probe.cancel()
         self.clips.deactivate()
         self.publishing._store_draft()
         self.notifier.tray.hide()

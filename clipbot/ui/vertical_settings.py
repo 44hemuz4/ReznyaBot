@@ -58,7 +58,7 @@ class FramePreview(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         bounds = QRectF(self.rect()).adjusted(3, 3, -3, -3)
-        painter.fillRect(bounds, QColor("#252A34"))
+        painter.fillRect(bounds, QColor("#252525"))
         if self.image.isNull():
             painter.setPen(QColor("#EAEAEA"))
             painter.drawText(bounds, int(Qt.AlignmentFlag.AlignCenter) | int(Qt.TextFlag.TextWordWrap),
@@ -74,11 +74,11 @@ class FramePreview(QWidget):
             painter.drawImage(self._display, self.image, src)
             d = self._display
             if self.content_region!=[0,0,100,100] or self.selection=="content":
-                painter.setPen(QPen(QColor("#FF2E63"),3))
+                painter.setPen(QPen(QColor("#EEEEEE"),3,Qt.PenStyle.DashLine))
                 painter.drawRect(QRectF(d.x()+d.width()*cx/100,d.y()+d.height()*cy/100,d.width()*cw/100,d.height()*ch/100))
             if self.mode != "center":
                 area = QRectF(d.x()+d.width()*x/100, d.y()+d.height()*y/100, d.width()*w/100, d.height()*h/100)
-                painter.setPen(QPen(QColor("#08D9D6"), 3))
+                painter.setPen(QPen(QColor("#A5A5A5"), 3))
                 painter.drawRect(area)
             return
         height = min(bounds.height(), bounds.width()*16/9)

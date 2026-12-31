@@ -44,6 +44,10 @@ class EcosystemWindowTests(unittest.TestCase):
                 self.assertEqual(window.backdrop.generation,start_generation+1)
                 window._apply_theme("dark");self.app.processEvents()
                 self.assertEqual(window.backdrop.generation,start_generation+2)
+                # Wait in tests only; the GUI itself never joins these probes.
+                for probe in (window.dashboard.probe,window.diagnostics.probe):
+                    if probe.thread:probe.thread.join(20)
+                self.app.processEvents()
                 worker=Mock()
                 worker.isRunning.return_value=True
                 window.worker=worker

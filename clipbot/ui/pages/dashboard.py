@@ -10,6 +10,7 @@ from ...hardware import get_hardware_snapshot
 from ...paths import PROJECT_ROOT
 from .common import muted_label, page_heading, panel
 from ..glass import GlassPanel
+from ..probe import BackgroundProbe
 
 
 class DashboardPage(QWidget):
@@ -21,6 +22,7 @@ class DashboardPage(QWidget):
         self.database = database
         self.config = config
         self._snapshot=None;self._snapshot_at=0
+        self.probe=BackgroundProbe(self,self._apply_snapshot)
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 14, 8, 18)
         root.setSpacing(14)
@@ -75,6 +77,7 @@ class DashboardPage(QWidget):
             system_layout.addLayout(row)
         refresh = QPushButton("Обновить показатели")
         refresh.clicked.connect(lambda: self.refresh(force=True))
+        self.refresh_button=refresh
         system_layout.addWidget(refresh)
         content.addWidget(system, 2)
         root.addLayout(content)
@@ -112,11 +115,8 @@ class DashboardPage(QWidget):
             pass
         self.clips_value.setText(str(videos))
         if force or self._snapshot is None or monotonic()-self._snapshot_at>30:
-            self._snapshot=get_hardware_snapshot(PROJECT_ROOT);self._snapshot_at=monotonic()
-        snapshot=self._snapshot
-        self.disk_value.setText(snapshot["disk_free"])
-        for key, label in self.system_labels.items():
-            label.setText(snapshot.get(key, "—"))
+            if self.probe.start(lambda cancel: get_hardware_snapshot(PROJECT_ROOT)):
+                self.refresh_button.setEnabled(False)
         jobs = self.database.fetch_all(
             "SELECT source, source_url, status, created_at FROM jobs ORDER BY created_at DESC LIMIT 3"
         )
@@ -129,3 +129,16 @@ class DashboardPage(QWidget):
             self.recent_label.setText("\n".join(lines))
         else:
             self.recent_label.setText("Здесь появятся задания, которые ты добавишь в РезняБот.")
+
+
+    def _apply_snapshot(self, snapshot, error):
+        self.refresh_button.setEnabled(True)
+        if error or snapshot is None:
+            self.disk_value.setText("—")
+            self.system_labels["gpu_name"].setText("Не удалось получить показатели")
+            return
+        self._snapshot=snapshot
+        self._snapshot_at=monotonic()
+        self.disk_value.setText(snapshot.get("disk_free","—"))
+        for key,label in self.system_labels.items():
+            label.setText(snapshot.get(key,"—"))
